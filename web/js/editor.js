@@ -10,6 +10,7 @@ import { TYPES, BLOCK, KIND, TRAITS, defaults, isBlock, isKind, namesIn } from "
 import { Outline, cellEdges } from "./outline.js";
 import { openWires } from "./wires.js";
 import { drop as dropThing } from "./drops.js";
+import { turned, mirrored, another, canTurn, wayOf } from "./turn.js";
 
 const { canvas } = W;
 const TONES = { select: 0.8, build: 0.9, box: 1, brush: 1.1, line: 1.2, extrude: 1.3, wire: 1.45 };
@@ -81,13 +82,6 @@ function putOne(x, y, z, state) {
   recording.blocks.set(key, [kept ? kept[0] : old, state]);
   W.setBlock(x, y, z, state);
 }
-const FLIP = { x: { east: "west", west: "east" }, z: { north: "south", south: "north" } };
-function flip(state, axis) {
-  if (!state) return state;
-  const { id, props } = mc.parseState(state), out = {};
-  for (const [k, v] of Object.entries(props)) out[FLIP[axis][k] || k] = k === "facing" ? FLIP[axis][v] || v : k === "hinge" ? { left: "right", right: "left" }[v] : k === "shape" ? v.replace(/left|right/, (m) => ({ left: "right", right: "left" })[m]) : v;
-  return mc.formatState(id, out);
-}
 // Changes blocks, with their mirror images and the fences beside them.
 function put(cells, stateOf) {
   const touchedCells = [];
@@ -96,9 +90,9 @@ function put(cells, stateOf) {
     const s = typeof stateOf === "function" ? stateOf(x, y, z) : stateOf;
     if (s === undefined) continue;
     one(x, y, z, s);
-    if (settings.mirrorX) one(-x, y, z, flip(s, "x"));
-    if (settings.mirrorZ) one(x, y, -z, flip(s, "z"));
-    if (settings.mirrorX && settings.mirrorZ) one(-x, y, -z, flip(flip(s, "x"), "z"));
+    if (settings.mirrorX) one(-x, y, z, mirrored(s, "x"));
+    if (settings.mirrorZ) one(x, y, -z, mirrored(s, "z"));
+    if (settings.mirrorX && settings.mirrorZ) one(-x, y, -z, mirrored(mirrored(s, "x"), "z"));
   }
   if (touchedCells.length < 3000) for (const [x, y, z] of touchedCells) for (const [dx, dy, dz] of [[0, 0, 0], ...mc.DIR_LIST]) connect(x + dx, y + dy, z + dz);
 }
@@ -323,7 +317,7 @@ export function drawBar(jump = -1) {
   if (jump >= 0) animate($("#hotbar").children[jump], [{ transform: "translateY(-14px) scale(1.1)" }, { transform: "none" }], { duration: 420 });
 }
 const keepBar = () => { drawBar(); app.scene.hotbar = bar.slots; };
-export function choose(i) { bar.active = i; drawBar(i); blip("slot", 0.85 + i * 0.05); if (bar.slots[i] && ["select", "wire", "extrude"].includes(tool)) setTool("build"); clearGhost(); }
+export function choose(i) { bar.active = i; drawBar(i); blip("slot", 0.85 + i * 0.05); if (fixed && bar.slots[i] !== "block:" + fixed.id) fixed = null; if (bar.slots[i] && ["select", "wire", "extrude"].includes(tool)) setTool("build"); else drawOptions(); clearGhost(); }
 export function hold(thing, slot = bar.active) {
   const had = bar.slots.indexOf(thing);
   if (had >= 0 && slot === bar.active) return choose(had);
@@ -331,14 +325,64 @@ export function hold(thing, slot = bar.active) {
   choose(slot); emit("held", thing);
 }
 
+// The way the held block was turned to with R or T. It then stays that way, wherever you look from.
+let fixed = null;
+const laid = (id) => fixed?.id === id ? fixed.state : mc.defaultState(id);
+const PLACING = ["build", "box", "brush", "line"];
+const nothingToTurn = (id) => { blip("nothing"); toast(canTurn(laid(id)) ? `${mc.nameOf(id)} cannot be tipped over` : `${mc.nameOf(id)} has no direction`); };
+function turnHeld(way) {
+  const t = heldThing(), hit = over && !act && cast();
+  if (t?.kind !== "block") return;
+  const now = fixed?.id === t.id ? fixed.state : hit && (tool === "build" || tool === "box") ? oriented(t.id, hit) : laid(t.id);
+  const state = another(now, way) || (way !== "tip" && another(now, "tip"));
+  if (!state) return nothingToTurn(t.id);
+  fixed = { id: t.id, state }; blip("turn"); drawOptions(); clearGhost();
+  if (over && !act) makers[tool].move();
+}
+// Turns each of the selected blocks where it is. Doors and beds turn as a whole.
+export function turnChosen(way) {
+  const cells = new Map(chosenCells().map((c) => [c.join(), c])), beds = new Map();
+  for (const c of [...cells.values()]) {
+    const state = W.blockAt(...c);
+    if (!state) continue;
+    const { id, props: p } = mc.fullState(state), other = (d, key, value) => { const n = c.map((v, i) => v + d[i]), s = W.blockAt(...n); return s && mc.parseState(s).id === id && mc.fullState(s).props[key] === value && n; };
+    if (p.half === "lower" || p.half === "upper") { const n = other([0, p.half === "lower" ? 1 : -1, 0], "half", p.half === "lower" ? "upper" : "lower"); if (n) cells.set(n.join(), n); }
+    if (p.part && SIDES[p.facing]) {
+      const n = other(SIDES[p.facing].map((v) => p.part === "foot" ? v : -v), "part", p.part === "foot" ? "head" : "foot");
+      if (n) { const [foot, head] = p.part === "foot" ? [c, n] : [n, c]; beds.set(foot.join(), [foot, head]); }
+    }
+  }
+  for (const pair of beds.values()) for (const c of pair) cells.delete(c.join());
+  const tried = (w) => [...cells.values()].map((c) => [c, another(W.blockAt(...c), w)]).filter(([, s]) => s);
+  let list = tried(way), room = true;
+  if (!list.length && !beds.size && way !== "tip") list = tried("tip");
+  if (!list.length && !(beds.size && way !== "tip")) return nothingToTurn(mc.parseState(W.blockAt(...chosenCells()[0]) || "air").id);
+  change(() => {
+    for (const [c, s] of list) putOne(...c, s);
+    if (way !== "tip") for (const [foot, head] of beds.values()) {
+      const s = another(W.blockAt(...foot), way), d = SIDES[mc.parseState(s).props.facing], to = foot.map((v, i) => v + d[i]);
+      if (W.blockAt(...to)) { room = false; continue; }
+      const marks = app.scene.marks[head.join()], h2 = another(W.blockAt(...head), way);
+      if (marks) app.scene.marks[to.join()] = marks;
+      app.scene.links = app.scene.links.map((l) => ({ ...l, from: l.from === "@" + head.join() ? "@" + to.join() : l.from, to: l.to === "@" + head.join() ? "@" + to.join() : l.to }));
+      putOne(...head, null); putOne(...foot, s); putOne(...to, h2);
+      if (chosen.delete(head.join())) chosen.add(to.join());
+    }
+  });
+  if (!room) toast("There is no room to turn the bed");
+  blip("turn"); holdGizmo(); emit("selection");
+}
+
 // Which way a block is put down, from the face it is put on and where you stand.
 function oriented(id, hit) {
+  if (fixed?.id === id) return fixed.state;
   const props = mc.parseState(mc.defaultState(id)).props, has = mc.propertiesOf(id), n = hit.normal;
   const view = W.camera.getWorldDirection(new THREE.Vector3());
   const ahead = Math.abs(view.x) > Math.abs(view.z) ? (view.x > 0 ? "east" : "west") : view.z > 0 ? "south" : "north", back = { east: "west", west: "east", north: "south", south: "north" }[ahead];
   const side = Object.entries(SIDES).find(([, d]) => d[0] === n[0] && d[2] === n[2] && n[1] === 0)?.[0], top = n[1] === -1 || (n[1] === 0 && hit.point.y - Math.floor(hit.point.y) > 0.5);
   if (has.axis) props.axis = n[0] ? "x" : n[2] ? "z" : "y";
   if (has.facing) props.facing = /stairs|door|bed|fence_gate|campfire/.test(id) ? ahead : has.facing.includes("up") && /rod|shulker|amethyst|bud|cluster/.test(id) ? side || (n[1] < 0 ? "down" : "up") : side && !/furnace|chest|observer|dispenser|dropper|pumpkin|lectern|loom|barrel/.test(id) ? side : back;
+  if (has.rotation) props.rotation = String(Math.round((180 + Math.atan2(-view.x, view.z) * 180 / Math.PI) / 22.5) & 15);
   if (has.face) props.face = n[1] > 0 ? "floor" : n[1] < 0 ? "ceiling" : "wall";
   if (has.half?.includes("top")) props.half = top ? "top" : "bottom";
   if (has.type?.includes("double")) props.type = top ? "top" : "bottom";
@@ -458,6 +502,9 @@ const chips = (key, options) => options.map(([v, l]) => h("button.chip", { "aria
 const slider = (key, label, low, high) => { const b = h("b", settings[key]); return h("label", label, h("input", { type: "range", min: low, max: high, value: settings[key], style: { width: "90px" }, oninput: (e) => { settings[key] = +e.target.value; b.textContent = e.target.value; clearGhost(); } }), b); };
 function drawOptions() {
   const mirror = ["X", "Z"].map((a) => h("button.chip", { title: `Mirror along ${a} through the scene's middle`, "aria-pressed": settings["mirror" + a], onclick: () => { settings["mirror" + a] = !settings["mirror" + a]; drawOptions(); } }, "Mirror " + a));
+  const t = heldThing(), turns = t?.kind === "block" && PLACING.includes(tool) && canTurn(laid(t.id)) ? [
+    h("button.chip", { title: "Turn the block in your hand (R, or Shift+R for the other way)", "aria-label": "Turn", "data-turn": "right", onclick: () => turnHeld("right") }, icon("turn")), h("button.chip", { title: "Tip it over, or upside down (T)", "aria-label": "Tip over", "data-turn": "tip", onclick: () => turnHeld("tip") }, icon("tip")),
+    fixed && h("button.chip", { title: "Click to let it follow where you look and what you put it on again", "aria-pressed": "true", "data-turn": "off", onclick: () => { fixed = null; blip("off"); drawOptions(); clearGhost(); } }, wayOf(fixed.state) || "Turned")].filter(Boolean) : [];
   const inner = {
     select: [...chips("picks", [["all", "Everything"], ["blocks", "Blocks"], ["components", "Components"]])],
     wire: [h("label", "Drag from a component or a block to another, or let go in the air to call a function")],
@@ -466,6 +513,7 @@ function drawOptions() {
     brush: [...chips("brushMode", [["add", "Add"], ["paint", "Paint"], ["erase", "Erase"], ["smooth", "Smooth"]]), ...chips("brushShape", [["ball", "Round"], ["cube", "Square"]]), slider("radius", "Size", 1, 9), ...mirror],
     line: [slider("thick", "Thickness", 1, 5), ...mirror], extrude: [h("label", "Pull a face out, or push it in")],
   }[tool];
+  if (!(tool === "box" && ["clear", "copy", "paste"].includes(settings.boxMode)) && !(tool === "brush" && ["erase", "smooth"].includes(settings.brushMode))) inner.push(...turns);
   $("#options").replaceChildren(...inner);
   $("#options").hidden = !inner.length;
 }
@@ -667,8 +715,8 @@ const makers = {
       act.last = c.join();
       if (mode === "smooth") smooth(c);
       else if (mode === "erase") put(cells.filter(has), null);
-      else if (mode === "paint") put(cells.filter(has), mc.defaultState(material()));
-      else { const s = mc.defaultState(material()); put(cells.filter((p) => { if (W.getBlock(...p) || W.isGround(...p)) return false; act.mine.add(p.join()); return true; }), s); }
+      else if (mode === "paint") put(cells.filter(has), laid(material()));
+      else { const s = laid(material()); put(cells.filter((p) => { if (W.getBlock(...p) || W.isGround(...p)) return false; act.mine.add(p.join()); return true; }), s); }
       mode === "erase" ? broken(hit.state, 0.8) : mode === "add" ? placed(material(), 0.8) : blip(mode, 0.9 + Math.random() * 0.2);
     },
     up() { act = null; finish(); },
@@ -680,10 +728,10 @@ const makers = {
       if (!hit) return;
       if (!act) { blip("corner"); act = { kind: "line", a: target(hit) }; return; }
       const a = act.a; act = null; clearGhost();
-      change(() => put(lineCells(a, target(hit)), mc.defaultState(material())));
+      change(() => put(lineCells(a, target(hit)), laid(material())));
       placed(material(), 0.8); blip("corner", 1.3);
     },
-    move() { const hit = cast(); if (!hit) return; const c = target(hit); if (act) showGhost(lineCells(act.a, c), material() && mc.defaultState(material())); else showFrame(c, c); },
+    move() { const hit = cast(); if (!hit) return; const c = target(hit); if (act) showGhost(lineCells(act.a, c), material() && laid(material())); else showFrame(c, c); },
     up() {},
   },
   extrude: {
@@ -750,8 +798,6 @@ function finishBox(a) {
 }
 const pasteAt = () => { const hit = cast(); return hit && target(hit).map((n, i) => i === 1 ? n : n - Math.floor(pasted.size[i] / 2)); };
 function stamp() { const at = pasteAt(); if (at) { change(() => { for (const [c, s, m] of pasted.blocks) { const to = c.map((n, i) => n + at[i]); put([to], s); if (m) app.scene.marks[to.join()] = { ...m }; } }); blip("paste"); } }
-const WAY = { north: "east", east: "south", south: "west", west: "north" };
-function turned(s) { const { id, props } = mc.parseState(s), out = {}; for (const [k, v] of Object.entries(props)) out[WAY[k] || k] = k === "facing" ? WAY[v] || v : k === "axis" ? { x: "z", z: "x", y: "y" }[v] : v; return mc.formatState(id, out); }
 function turnPaste() {
   blip("turn");
   const d = pasted.size[2];
@@ -761,6 +807,7 @@ function turnPaste() {
 
 let read = "";
 const readout = (text) => { if (text !== read) $("#readout").textContent = read = text; };
+on("loaded", () => { fixed = null; drawOptions(); });
 on("pace", () => { readout(`Speed ${W.eye.pace.toFixed(1)}`); });
 
 addEventListener("pointerdown", (e) => { gizmo.enabled = e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey; }, true);      // the right button turns the camera
@@ -795,7 +842,8 @@ on("context", (e) => {
     if (!S.selected.has(c.id)) select([c.id]);
     return menu(e.clientX, e.clientY, [["Connect to…", () => { setTool("wire"); act = { kind: "wire", from: c.id, x: -99, y: -99 }; }, "wire"], ["Look closely", focusSelection, "eye"], ["Duplicate", () => duplicate(), "copy"], null, ["Delete", remove, "trash"]], find(c.id).name);
   }
-  if (hit) menu(e.clientX, e.clientY, [...(hit.state ? [["Pick this block", () => hold("block:" + mc.parseState(hit.state).id), "pick"], ["Select it", () => { setTool("select"); chooseBlocks([hit.cell]); }, "select"], ["Select all of it", () => { setTool("select"); chooseBlocks(alike(hit.cell)); }, "blocks"],
+  const turns = hit?.state && canTurn(hit.state) ? [["right", "Turn it", "turn"], ["tip", "Tip it over", "tip"]].map(([way, label, sign]) => [label, () => { setTool("select"); if (!chosen.has(hit.cell.join())) chooseBlocks([hit.cell]); turnChosen(way); }, sign]) : [];
+  if (hit) menu(e.clientX, e.clientY, [...(hit.state ? [...turns, ["Pick this block", () => hold("block:" + mc.parseState(hit.state).id), "pick"], ["Select it", () => { setTool("select"); chooseBlocks([hit.cell]); }, "select"], ["Select all of it", () => { setTool("select"); chooseBlocks(alike(hit.cell)); }, "blocks"],
     ["Connect to…", () => { setTool("wire"); act = { kind: "wire", from: "@" + hit.cell.join(), x: -99, y: -99 }; }, "wire"], [marksOf(hit.cell).protect ? "Players may break it" : "Protect it", () => mark(withOthers(hit.cell), "protect", !marksOf(hit.cell).protect), "shield"], [`Edit every ${mc.nameOf(hit.state)}`, () => { setTool("select"); chooseBlocks([hit.cell]); emit("edit-kind", mc.parseState(hit.state).id); }, "blocks"], ["Break it", () => change(() => breakBlock(hit)), "trash"], null] : []), ...["zone", "text", "villager", "mob"].map((t) => [`${TYPES[t].label} here`, () => place(t, standing(hit)), "plus"])]);
 });
 
@@ -823,7 +871,8 @@ addEventListener("keydown", (e) => {
       ...Object.fromEntries(Object.entries(TOOLS).map(([t, [, k]]) => ["Key" + k, () => { setTool(t); blip("tool", TONES[t]); }])),
       ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => ["Digit" + (i + 1), () => choose(i)])),
       Delete: remove, Backspace: remove, KeyF: focusSelection, KeyO: flipEdges, Escape: () => act || settings.boxMode === "paste" ? cancel() : select([]),
-      KeyR: () => { if (settings.boxMode === "paste") return turnPaste(); if (S.selected.size) { change(() => { for (const id of S.selected) find(id).yaw = (find(id).yaw + (e.shiftKey ? 315 : 45)) % 360; }); blip("turn"); emit("selection"); } if (chosen.size) { change(() => { for (const c of chosenCells()) putOne(...c, turned(W.blockAt(...c))); }); blip("turn"); emit("selection"); } },
+      KeyR: () => { const way = e.shiftKey ? "left" : "right"; if (settings.boxMode === "paste") return turnPaste(); if (PLACING.includes(tool)) return turnHeld(way); if (S.selected.size) { change(() => { for (const id of S.selected) find(id).yaw = (find(id).yaw + (e.shiftKey ? 315 : 45)) % 360; }); blip("turn"); emit("selection"); } if (chosen.size) turnChosen(way); },
+      KeyT: () => { if (settings.boxMode === "paste") return; if (PLACING.includes(tool)) turnHeld("tip"); else if (chosen.size) turnChosen("tip"); },
       ArrowLeft: () => nudge(-step, 0, 0), ArrowRight: () => nudge(step, 0, 0), ArrowUp: () => nudge(0, 0, -step), ArrowDown: () => nudge(0, 0, step), PageUp: () => nudge(0, step, 0), PageDown: () => nudge(0, -step, 0),
     }[e.code];
   if (found) { e.preventDefault(); found(); }

@@ -178,6 +178,8 @@ input[type=checkbox]:checked::after { transform: translateX(16px) rotate(90deg);
 .row > span { color: var(--dim); }
 .row.stack { grid-template-columns: 1fr; }
 .row.stack > span { margin-bottom: -4px; }
+.ways > div { display: flex; gap: 4px; justify-content: flex-end; }
+.ways small { display: block; }
 .row small { grid-column: 1 / -1; color: var(--dim); }
 .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
 .choose { display: flex; align-items: center; gap: 8px; background: var(--raised); padding: 5px 8px; text-align: left; width: 100%; min-width: 0; border-bottom: 2px solid var(--line); }

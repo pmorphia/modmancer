@@ -9,6 +9,7 @@ import { TYPES, GROUPS, BLOCK, KIND, TRAITS, STRENGTHS, bound, namesIn } from ".
 import { page as variablePage, pickName, suggest, known, KINDS as HOLDS } from "./vars.js";
 import { asProperty, asEvent, call, setProp } from "./drops.js";
 import { openWires } from "./wires.js";
+import { canTurn, wayOf } from "./turn.js";
 import { tells, tellLine, givesEditor } from "./tells.js";
 
 // Cells draw their pictures when they come into sight: there are more than a thousand blocks.
@@ -197,7 +198,7 @@ function blockPanel(cells) {
   const states = cells.map((c) => mc.parseState(W.blockAt(...c) || "air")), ids = [...new Set(states.map((s) => s.id))], one = cells.length === 1, options = {};
   for (const id of ids.slice(0, 20)) for (const [k, values] of Object.entries(mc.propertiesOf(id))) options[k] = [...new Set([...(options[k] || []), ...values])];
   // The land leaves out what is as usual.
-  for (const s of states) s.props = { ...mc.parseState(mc.defaultState(s.id)).props, ...s.props };
+  for (const s of states) s.props = { ...mc.usualOf(s.id), ...s.props };
   const shared = (k) => { const all = new Set(states.filter((s) => k in s.props).map((s) => s.props[k])); return all.size === 1 ? [...all][0] : null; };
   const held = E.heldThing(), links = cells.length <= 400 ? cells.map((c) => "@" + c.join()) : [];
   const everyone = (k) => ids.every((id) => E.kindOf(id)[k]);
@@ -208,6 +209,8 @@ function blockPanel(cells) {
   return [h("header", mc.iconOf(ids[0], 40), h("h2", one ? mc.nameOf(ids[0]) : `${list} blocks`)),
     h("p", one ? `Block at ${cells[0].join(" ")}` : ids.slice(0, 4).map((id) => `${states.filter((s) => s.id === id).length} × ${mc.nameOf(id)}`).join(", ") + (ids.length > 4 ? `, and ${ids.length - 4} more kinds` : "")),
     ...ids.slice(0, 4).map((id) => h("button.every", { title: "Change how all of them look, what they are, and what they do", "data-every": id, onclick: () => editKind(id) }, mc.iconOf(id, 24), h("span", `Edit every ${mc.nameOf(id)}`), icon("arrow"))),
+    cells.slice(0, 400).some((c) => canTurn(W.blockAt(...c))) && h("div.row.ways", h("span", "Direction", h("small", one ? wayOf(W.blockAt(...cells[0])) : "Each turns where it is")), h("div",
+      ...[["left", "turnback", "Turn left (Shift+R)"], ["right", "turn", "Turn right (R)"], ["tip", "tip", "Tip over, or upside down (T)"]].map(([way, sign, title]) => h("button.chip", { title, "aria-label": title, "data-way": way, onclick: () => E.turnChosen(way) }, icon(sign))))),
     ...Object.entries(options).map(([k, values]) => { const now = shared(k); return h("label.row", h("span", pretty(k)), values.length === 2 && values.includes("true") ? h("input", { type: "checkbox", checked: now === "true", indeterminate: now === null, onchange: (e) => E.setProperty(k, String(e.target.checked)) })
       : h("select", { onchange: (e) => E.setProperty(k, e.target.value) }, now === null && h("option", { value: "", selected: true, disabled: true }, "Different"), values.map((v) => h("option", { value: v, selected: now === v }, pretty(v))))); }),
     h("h4", one ? "This block is" : "These blocks are"), traitBox,

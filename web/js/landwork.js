@@ -41,7 +41,7 @@ function numberOf(p) {
   if (/^minecraft:(cave_|void_)?air$/.test(id)) return 0;
   // What grows in water is water with a plant in it.
   if (/^minecraft:(tall_)?seagrass$|:kelp|:bubble_column$/.test(id)) id = "minecraft:water";
-  const props = id === "minecraft:water" ? [] : Object.entries(p.properties || p.Properties || {}).filter(([k]) => k !== "waterlogged").sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => k + "=" + v);
+  const props = Object.entries(p.properties || p.Properties || {}).filter(([k, v]) => k === "waterlogged" ? v === "true" : id !== "minecraft:water" || (k === "level" && v !== "0")).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => k + "=" + v);
   const state = id + (props.length ? `[${props.join()}]` : "");
   if (!known.has(state)) { known.set(state, states.length); states.push(state); }
   return known.get(state);

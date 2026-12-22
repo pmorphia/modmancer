@@ -49,10 +49,16 @@ changed like those you placed. Only what you change becomes part of the mod.
 | 1 to 9, wheel, middle button | hotbar, next slot, pick a block |
 | click, Ctrl + click, Shift + click | select a component or a block, one more, every block up to there |
 | drag over the ground, double-click a block | select what is in the frame, all blocks of its kind that hang together |
-| R, arrows, Page Up and Down, Del | turn, move (Shift: half a block, for components), delete |
+| R, Shift + R, T | turn right, turn left, tip over or upside down: what is selected, or the block in your hand before you place it |
+| arrows, Page Up and Down, Del | move (Shift: half a block, for components), delete |
 | Ctrl + Z, Y, C, V, D, A | undo, redo, copy, paste, duplicate, all |
 | F, F5 | look closely, play |
 | O | the lines around blocks |
+
+A block follows where you look and what you put it on, until you turn it with **R** or **T**: then it stays
+as you turned it, which stands above the scene; click that to let it follow again. Selected blocks each
+turn where they are, also with the buttons beside *Direction* in their panel. Copied blocks turn
+together: **R** before you place them.
 
 Drag the edge of a sidebar, or of the output, to resize it; double-click the edge for the usual size.
 
@@ -143,7 +149,7 @@ number is 0 and a `string` is the player's name. A `map<string, string>` gets al
   are built over; those outside it stay.
 - A place in a landscape that was dug away and then filled again in the editor comes back in the game
   with the next *Reset*; in a flat world, with the next game.
-- Chests, signs, beds, and the like have no pictures to draw on.
+- Chests, banners, heads, and the like have no pictures to draw on.
 - *Protected* stops players, not explosions or commands.
 - Where a component stands and which way it faces are fixed; variables do not move it.
 - While you try a mod, slimes do not appear by themselves, and those already in the test world are

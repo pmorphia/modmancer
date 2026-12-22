@@ -98,7 +98,7 @@ export async function loadOwn() {
     pack.items[`${id}:${name}`] = { model: { model: texture } };
     pack.models[texture] = { textures: { layer0: texture } };
   }
-  baked.clear(); icons.clear();
+  baked.clear(); icons.clear(); property.clear(); usualProps.clear();
 }
 export function setOwn(texture, image) {
   if (!texture.includes(":") && !(texture in before)) before[texture] = own[texture];
@@ -197,6 +197,10 @@ export const formatState = (id, props) => {
 };
 
 // Which properties a block has, as far as its looks show, and the values each can take.
+// Those of blocks that the game draws in its own way are in none of its files.
+const FOUR = ["north", "east", "south", "west"], ALL_ROUND = Array.from({ length: 16 }, (_, i) => String(i));
+const unlisted = (id) => /shulker_box$/.test(id) ? { facing: [...FOUR, "up", "down"] } : /chest$|_wall_(banner|head|skull)$|golem_statue$|^decorated_pot$/.test(id) ? { facing: FOUR }
+  : /_(banner|skull)$|_head$/.test(id) && id !== "piston_head" ? { rotation: ALL_ROUND } : {};
 const property = new Map();
 export function propertiesOf(id) {
   id = bare(id);
@@ -209,17 +213,38 @@ export function propertiesOf(id) {
   const out = Object.fromEntries(Object.entries(found).map(([k, v]) => {
     if (v.size === 1 && (v.has("true") || v.has("false"))) { v.add("true"); v.add("false"); }
     if (["north", "south", "east", "west"].includes(k) && (v.has("low") || v.has("side"))) v.add("none");
-    return [k, [...v]];
+    return [k, [...v].sort((a, b) => a - b || 0)];
   }));
+  if (s) for (const [k, v] of Object.entries(unlisted(id))) out[k] ||= v;
   property.set(id, out);
   return out;
 }
 const DEFAULTS = { facing: "north", half: "bottom", shape: "straight", axis: "y", type: "bottom", face: "floor", hinge: "left", part: "foot", attachment: "floor", tilt: "none", rotation: "0", leaves: "none", mode: "compare", orientation: "north_up", up: "true", hanging: "false", in_wall: "false", thickness: "tip", vertical_direction: "up", sculk_sensor_phase: "inactive", trial_spawner_state: "inactive", vault_state: "inactive" };
+// What the game means when it leaves a property out, where that is not what the editor would choose.
+const USUAL = {
+  facing: [[/amethyst_(cluster|bud)$|_rod$|ice_crystal|shulker_box$/, "up"], [/^hopper$/, "down"], [/^observer$/, "south"]],
+  face: [[/./, "wall"]], rotation: [[/_(sign|banner)$/, "8"]], lit: [[/campfire$|^redstone_(wall_)?torch$/, "true"]],
+  up: [[/^(chorus_plant|fire|glow_lichen|resin_clump|sculk_vein|vine)$/, "false"]], leaves: [[/^bamboo$/, "none"]],
+  level: [[/^composter$/, "0"], [/^light$/, "15"]], creaking_heart_state: [[/./, "uprooted"]], tip: [[/./, "true"]], bottom: [[/moss_carpet$/, "true"]],
+  flower_amount: [[/./, "1"]], waterlogged: [[/^sea_pickle$/, "true"]], mode: [[/^structure_block$/, "load"], [/^test_block$/, "start"]],
+};
+for (const side of [...FOUR, "down"]) USUAL[side] = [[/^(brown_mushroom_block|red_mushroom_block|mushroom_stem)$/, "true"]];
+const usualProps = new Map();
+export function usualOf(id) {
+  id = bare(id);
+  if (!usualProps.has(id)) usualProps.set(id, Object.fromEntries(Object.entries(parseState(defaultState(id)).props).map(([k, v]) => { const u = USUAL[k]?.find(([which]) => which.test(id))?.[1]; return [k, u ?? v]; })));
+  return usualProps.get(id);
+}
+// A state with everything it leaves out. Worlds leave out all of it when it is as usual.
+export function fullState(state) {
+  const { id, props } = parseState(state), all = { ...usualOf(id), ...props };
+  return { id, props: all, state: formatState(id, all) };
+}
 export function defaultState(id) {
   const props = {};
   for (const [k, values] of Object.entries(propertiesOf(id))) {
     const wanted = [DEFAULTS[k], "false", "none", "0", "1", "north", "lower", "y"].find((d) => values.includes(d));
-    props[k] = k === "half" && values.includes("lower") ? "lower" : k === "shape" && values.includes("north_south") ? "north_south" : k === "up" && bare(id) === "vine" ? "false" : wanted ?? values[0];
+    props[k] = k === "facing" && /shulker_box$/.test(id) ? "up" : k === "half" && values.includes("lower") ? "lower" : k === "shape" && values.includes("north_south") ? "north_south" : k === "up" && bare(id) === "vine" ? "false" : wanted ?? values[0];
   }
   return formatState(bare(id), props);
 }
@@ -289,13 +314,14 @@ function bakeElements(m, { x = 0, y = 0, uvlock = false }, tint, quads) {
 const box = (from, to, texture, uvs = {}) => ({ from, to, faces: Object.fromEntries(Object.keys(DIRS).map((d) => [d, { uv: uvs[d] || [0, 0, 16, 16], texture }])) });
 // Blocks the game draws in its own way, near enough.
 function special(id) {
+  if (/_(bed|sign)$/.test(id) && Object.values(pack.states[id]?.variants || {}).some((v) => model([v].flat()[0].model)?.elements)) return null;      // has a model since 26
   if (/chest$/.test(id)) return { textures: { p: /copper/.test(id) ? "block/copper_block" : /ender/.test(id) ? "block/obsidian" : "block/oak_planks", k: "block/iron_block" }, elements: [box([1, 0, 1], [15, 10, 15], "#p"), box([1, 10.3, 1], [15, 14, 15], "#p"), box([7, 8, 0], [9, 12, 1], "#k", Object.fromEntries(Object.keys(DIRS).map((d) => [d, [4, 4, 6, 8]])))] };
   const wool = id.match(/^(\w+)_(bed|banner|wall_banner)$/);
   if (wool?.[2] === "bed") return { textures: { w: `block/${wool[1]}_wool`, p: "block/oak_planks" }, elements: [box([0, 3, 0], [16, 9, 16], "#w"), ...[[0, 0], [13, 0], [0, 13], [13, 13]].map(([a, b]) => box([a, 0, b], [a + 3, 3, b + 3], "#p"))] };
   if (wool) return { textures: { w: `block/${wool[1]}_wool`, p: "block/oak_log" }, elements: [box([1, 2, 7.5], [15, 27, 8.2], "#w"), box([7, 0, 8.2], [9, 28, 9.6], "#p")] };
   if (/_(sign|wall_sign|hanging_sign|wall_hanging_sign)$/.test(id)) return { textures: { p: `block/${id.replace(/_(wall_)?(hanging_)?sign$/, "")}_planks` }, elements: [box([0, 7, 7], [16, 15, 9], "#p"), box([7, 0, 7], [9, 7, 9], "#p")] };
   if (id === "water" || id === "lava") return { textures: { w: `block/${id}_still` }, elements: [{ ...box([0, 0, 0], [16, 14, 16], "#w"), faces: Object.fromEntries(Object.keys(DIRS).map((d) => [d, { uv: [0, 0, 16, 16], texture: "#w", tintindex: 0, cullface: d }])) }] };
-  if (/(skull|head)$/.test(id)) return { textures: { p: "block/bone_block_side" }, elements: [box([4, 0, 4], [12, 8, 12], "#p")] };
+  if (/(skull|head)$/.test(id) && id !== "piston_head") return { textures: { p: "block/bone_block_side", e: "block/coal_block" }, elements: [box([4, 0, 4], [12, 8, 12], "#p"), box([5, 3, 3.8], [7, 5, 4], "#e"), box([9, 3, 3.8], [11, 5, 4], "#e")] };
   if (/shulker_box$/.test(id)) return { textures: { p: pack.textures["block/" + id] ? "block/" + id : "block/purpur_block" }, elements: [box([0, 0, 0], [16, 16, 16], "#p")] };
   return null;
 }
@@ -304,9 +330,9 @@ const baked = new Map();
 // The faces of a block state, and whether it hides what is behind it.
 export function bake(state) {
   if (baked.has(state)) return baked.get(state);
-  const { id, props } = parseState(state), quads = [], tint = tintOf(id), odd = special(id);
+  const { id, props } = fullState(state), quads = [], tint = tintOf(id), odd = special(id), wet = /^(water|lava)$/.test(id) ? id : props.waterlogged === "true" ? "water" : null;
   if (/^(cave_|void_)?air$/.test(id)) { /* nothing to see */ }
-  else if (odd) bakeElements(odd, { y: { east: 90, south: 180, west: 270 }[props.facing] || 0 }, tint, quads);
+  else if (odd) bakeElements(odd, { y: props.rotation ? 180 + props.rotation * 22.5 : { east: 90, south: 180, west: 270 }[props.facing] || 0 }, tint, quads);
   else for (const v of chosen(id, props)) {
     const m = model(v.model);
     if (m?.elements) bakeElements(m, v, tint, quads);
@@ -315,6 +341,8 @@ export function bake(state) {
   const sides = new Set(quads.filter((q) => q.cull >= 0 && Math.abs(area(q.points) - 1) < 0.01).map((q) => q.cull));
   const out = { quads, full: sides.size === 6 && !/glass|leaves|ice$|slime|honey|water|lava|spawner|copper_grate/.test(id), same: /glass|ice$|water|lava|slime/.test(id), id, leaves: /leaves$/.test(id), liquid: /^(water|lava)$/.test(id), glow: /lava|glowstone|sea_lantern|shroomlight|lantern|torch|fire|beacon|froglight|magma/.test(id) };
   out.translucent = () => out.quads.some((q) => seeThrough[q.layer]) || id === "water";
+  // Liquid, also around what stands in it: 1 to 7 are lower and lower, and from 8 on it falls.
+  if (wet) out.fluid = { kind: wet, high: (wet === id && props.level > 0 && props.level < 8 ? 8 - props.level : 8) / 9, still: layerOf(`block/${wet}_still`), flow: layerOf(`block/${wet}_flow`), tint: tintOf(wet) };
   baked.set(state, out);
   return out;
 }

@@ -6,6 +6,7 @@ import * as mc from "./mc.js";
 import { THEMES, current } from "./theme.js";
 import { wind } from "./sounds.js";
 import { setPixel, setThick } from "./outline.js";
+import { liquidQuads } from "./liquid.js";
 
 export const canvas = $("#world");
 export const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
@@ -78,8 +79,9 @@ export function setBlock(x, y, z, state) {
   if (now && (land ? c.land?.[cell] : y < 0) && !mc.bake(state).full) uncover(x, y, z);
   const a = x & 15, b = y & 15, d = z & 15;
   if (a % 15 && b % 15 && d % 15) return;      // no other chunk touches this block
-  for (const [dx, dy, dz] of mc.DIR_LIST) { const k = chunkKey(x + dx, y + dy, z + dz); if (chunks.has(k)) dirty.add(k); }
-  for (const dx of [-1, 1]) for (const dz of [-1, 1]) { const k = chunkKey(x + dx, y, z + dz); if (k !== key && chunks.has(k)) dirty.add(k); }
+  // Shade and the surface of water reach around corners.
+  const beside = (n) => n === 0 ? [0, -1] : n === 15 ? [0, 1] : [0];
+  for (const dx of beside(a)) for (const dy of beside(b)) for (const dz of beside(d)) { const k = chunkKey(x + dx, y + dy, z + dz); if (chunks.has(k)) dirty.add(k); }
 }
 // Shows the land around a place that can be looked through now, and on through caves behind it.
 function uncover(x, y, z) {
@@ -184,7 +186,16 @@ function mesh(key) {
     if (!n || n >= HID) continue;
     const x = c.x * 16 + (i & 15), y = c.y * 16 + (i >> 8), z = c.z * 16 + (i >> 4 & 15);
     const b = baked[n] ||= mc.bake(palette[n]), part = parts[b.translucent() ? 1 : b.full ? 2 : 0];
-    for (const q of b.quads) {
+    if (b.fluid) for (const q of liquidQuads(x, y, z, b.fluid, bakedAt, fullAt)) {
+      const wet = parts[b.fluid.kind === "water" ? 1 : 0], at = wet.position.length / 3, light = b.fluid.kind === "lava" ? 1.7 : 1;
+      for (let v = 0; v < 4; v++) {
+        wet.position.push(x + q.points[v * 3], y + q.points[v * 3 + 1], z + q.points[v * 3 + 2]); wet.normal.push(...q.normal);
+        wet.uv.push(q.uvs[v * 2], q.uvs[v * 2 + 1]); wet.layer.push(q.layer); wet.cell.push(x, y, z); wet.rim.push(...mc.rimOf(q, v));
+        wet.color.push(q.tint[0] * light, q.tint[1] * light, q.tint[2] * light);
+      }
+      wet.index.push(at, at + 1, at + 2, at, at + 2, at + 3);
+    }
+    if (!b.liquid) for (const q of b.quads) {
       if (q.cull >= 0) {
         const d = mc.DIR_LIST[q.cull], other = bakedAt(x + d[0], y + d[1], z + d[2]);
         if (other ? other.full || ((b.same || (land && b.leaves)) && other.id === b.id) : !land && y + d[1] < 0) continue;

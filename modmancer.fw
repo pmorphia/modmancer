@@ -19,7 +19,7 @@ import .lib.mc
 import .lib.project
 import .lib.scene
 
-const string VERSION = "alpha-6"
+const string VERSION = "alpha-7"
 const int DEFAULT_PORT = 4757
 const string MINECRAFT = "26.4.1"
 
