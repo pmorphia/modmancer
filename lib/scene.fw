@@ -141,39 +141,43 @@ private function kinds_of(string root, project.Function f) returns map<string, s
 end
 
 # One argument of a call from a wire, by the parameter's type and name.
-private function argument(string parameter, map<string, string> kinds) returns string
+# `wired`: there is a map `given`, with what the wire and the trigger tell by name.
+private function argument(string parameter, map<string, string> kinds, bool wired) returns string
     var words = parameter.split("=")[0].trim().split()
     var type = words[0]
     var name = words[words.length - 1]
-    if type == "flint.Player" or type == "flint.Entity" or type == "Player" or type == "Entity" do
+    var key = literal(name)
+    if type.starts_with("map<") do
+        return "given" if wired else "{{}}"
+    else if type == "flint.Player" or type == "flint.Entity" or type == "Player" or type == "Entity" do
         return "player"
     else if type == "flint.Place" or type == "Place" do
         return "flint.place(flint.overworld(), x, y, z)"
     else if type == "int" do
-        return name if name in ["x", "y", "z"] else "0"
+        var other = name if name in ["x", "y", "z"] else "0"
+        return "stage.whole(given, {key}, {other})" if wired else other
     else if type == "double" or type == "float" do
-        return "double({name})" if name in ["x", "y", "z"] else "0.0"
+        var other = "double({name})" if name in ["x", "y", "z"] else "0.0"
+        return "stage.number(given, {key}, {other})" if wired else other
     else if type == "flint.World" or type == "World" do
         return "flint.overworld()"
     else if type == "flint.Stack" or type == "Stack" do
         return "flint.held(player)"
     else if type == "string" do
-        if name in kinds and kinds[name] in PICKED do
-            return literal(PICKED[kinds[name]])
-        end
-        return "who"
+        var other = literal(PICKED[kinds[name]]) if name in kinds and kinds[name] in PICKED else "who"
+        return "stage.words(given, {key}, {other})" if wired else other
     else if type == "bool" do
-        return "false"
+        return "stage.truth(given, {key})" if wired else "false"
     end
     throw ValueError("a component cannot give a function a {type} ({parameter.trim()})")
 end
 
 # The call of a function of the mod, or what is wrong with it.
-private function arguments_of(string parameters, map<string, string> kinds = {}) returns string[]
+private function arguments_of(string parameters, map<string, string> kinds = {}, bool wired = false) returns string[]
     string[] out = []
     if parameters.trim() != "" do
-        for p in parameters.split(",") do
-            out.push(argument(p, kinds))
+        for p in regex.replace("<([^<>,]*),\\s*([^<>]*)>", parameters, "<$1;$2>").split(",") do      # the comma in map<string, string> parts nothing
+            out.push(argument(p.replace(";", ","), kinds, wired))
         end
     end
     return out
@@ -203,6 +207,8 @@ private function names_in(json.value v, string[] found) returns void
 end
 
 const string[] ALWAYS = ["player", "target", "x", "y", "z", "players"]
+# What some triggers tell besides. A text may name these; without such a trigger the words stay as they are.
+const string[] PASSED = ["block", "mob", "left", "item", "price", "count", "goal", "from", "event"]
 
 function slug(string name) returns string
     return regex.replace("^_+|_+$", regex.replace("[^a-z0-9]+", name.lower(), "_"), "")
@@ -302,7 +308,8 @@ private function whole_links(json.value scene) returns string
     for l in json.items(scene["links"]) do
         var from = text(l, "from")
         out.push("{{\"from\":" + json.encode("#" + whole_id(from.slice(1)) if from.starts_with("#") else from) + ",\"event\":" + json.encode(text(l, "event")) +
-            ",\"to\":" + json.encode(text(l, "to")) + ",\"action\":" + json.encode(text(l, "action")) + "}}")
+            ",\"to\":" + json.encode(text(l, "to")) + ",\"action\":" + json.encode(text(l, "action")) +
+            ",\"give\":" + (json.stringify(l["give"]) if json.has(l, "give") else "null") + "}}")
     end
     return "[" + out.join(",") + "]"
 end
@@ -421,7 +428,7 @@ function generate(string root, json.value scene) returns Result
         end
         string[] arguments = []
         try
-            arguments = arguments_of(f.parameters, kinds_of(root, f))
+            arguments = arguments_of(f.parameters, kinds_of(root, f), true)
         catch ValueError e
             problems.push(Problem(part, "{name}: {e.message}"))
             continue
@@ -459,9 +466,16 @@ function generate(string root, json.value scene) returns Result
     end
     json.value[] everything = json.items(scene["components"])
     everything.extend(extra)
+    json.value[] asking = []                     # and what wires give their functions
+    asking.extend(everything)
+    for l in json.items(scene["links"]) do
+        if json.has(l, "give") do
+            asking.push(json.parse("{{\"id\":" + json.encode(text(l, "from")) + ",\"type\":\"wire\",\"name\":" + json.encode("The wire to " + text(l, "action")) + ",\"props\":" + json.stringify(l["give"]) + "}}"))
+        end
+    end
     string[] reads = []
     map<string, bool> read = {}
-    for c in everything do
+    for c in asking do
         string[] names = []
         names_in(c["props"], names)
         for name in names do
@@ -469,7 +483,7 @@ function generate(string root, json.value scene) returns Result
                 continue
             end
             if not (name in values) do
-                if not (text(c, "type") in ["command", "commandblock"]) do      # there, braces are also the game's own
+                if not (text(c, "type") in ["command", "commandblock"]) and not (name in PASSED) do      # there, braces are also the game's own
                     problems.push(Problem(text(c, "id"), "{text(c, "name")}: there is no variable called {name}"))
                 end
                 continue
@@ -538,7 +552,7 @@ function generate(string root, json.value scene) returns Result
         parts += 1
         at += 15000
     end
-    code += "function call_script(string name, flint.Player[] people, string who, int x, int y, int z) returns void\n"
+    code += "function call_script(string name, flint.Player[] people, string who, int x, int y, int z, map<string, string> given) returns void\n"
     code += calls.join("")
     if calls.length > 0 do
         code += "    else do\n        flint.warn(\"there is no script \" + name)\n    end\n"

@@ -19,7 +19,7 @@ import .lib.mc
 import .lib.project
 import .lib.scene
 
-const string VERSION = "alpha-5"
+const string VERSION = "alpha-6"
 const int DEFAULT_PORT = 4757
 const string MINECRAFT = "26.4.1"
 
@@ -306,6 +306,12 @@ private function adopt_stage() returns void
         stage = stage.replace("flint.world_spawn(flint.overworld())", "flint.place(flint.overworld(), 0, 64, 0)")
     end
     write_file("modmancer/stage.fw", stage)
+    # The scene's file and the stage belong together: one of an older version is written again too.
+    var code = inside(project.SCENE)
+    var saved = inside("modmancer/scene.json")
+    if fs.exists(saved) and fs.exists(code) and not fs.read(code).contains("map<string, string> given") do
+        regenerate(json.parse(fs.read(saved)))
+    end
 end
 
 private function save_scene(json.value data) returns web.response

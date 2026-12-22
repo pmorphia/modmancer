@@ -3,6 +3,7 @@
 import { app, $, h, icon, on, animate, SOFT, blip, emit, calm } from "./util.js";
 import * as mc from "./mc.js";
 import * as E from "./editor.js";
+import { tells, words, askedWords } from "./tells.js";
 import { TYPES, isBlock, isKind } from "./components.js";
 
 let state = null;
@@ -48,7 +49,7 @@ export function openWires(from, to = "", event = null) {
 }
 
 const groupsOf = () => {
-  const { from, to } = state, functions = { id: "", title: "Your functions", icon: "written_book", rows: E.functionList().map((f) => [f.id, f.name + "()", f.script]) };
+  const { from, to } = state, functions = { id: "", title: "Your functions", icon: "written_book", rows: E.functionList().map((f) => [f.id, f.name + "()", `${f.script}: ${askedWords(f.id)}`]) };
   const part = (id) => { const d = E.describe(id); return d && { id, title: d.where ? `${d.name} at ${d.where}` : d.name, icon: d.icon, rows: Object.entries(d.type.in).map(([k, l]) => [k, l]) }; };
   if (to === "functions") return [functions];
   if (to) return [part(to)].filter(Boolean);
@@ -67,7 +68,7 @@ function draw() {
   const outs = Object.entries(a.type.out);
   const top = [left.scrollTop, right.scrollTop], held = document.activeElement?.dataset?.port;
   left.replaceChildren(h("h2", "When"), h("header", mc.iconOf(a.icon, 34), choose(from, sources, (v) => { state.from = v; }, "What happens")),
-    ...outs.map(([event, label]) => port("out", { event }, upper(label))), !outs.length && h("p.note", `${a.name} sends no signals. Choose a trigger, a villager, a timer, or a block above.`));
+    ...outs.map(([event, label]) => port("out", { event }, upper(label), "tells " + words(tells(from, event)))), !outs.length && h("p.note", `${a.name} sends no signals. Choose a trigger, a villager, a timer, or a block above.`));
   const groups = groupsOf();
   right.replaceChildren(h("h2", "Do"), h("header", to && to !== "functions" ? mc.iconOf(E.describe(to).icon, 34) : icon(to ? "scripts" : "components"), choose(to, targets, (v) => { state.to = v; }, "What is done")),
     ...groups.flatMap((g) => [groups.length > 1 && h("h3", mc.iconOf(g.icon, 22), g.title), ...g.rows.map(([action, label, small]) => port("in", { to: g.id, action }, label, small)),

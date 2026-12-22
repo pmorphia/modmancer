@@ -36,7 +36,8 @@ changed like those you placed. Only what you change becomes part of the mod.
   Runner that gives it its position.
 - **Scripts**: Blockly blocks for all of Flint, made from Flint's own reference, with the Flywheel
   they become beside them. What an event or a function gets is shown on it as orange blocks: pull them
-  out and use them. The + on a function adds more, of 15 kinds. `/` finds a block by its words. *Go on as text* turns a script into a file you write by hand.
+  out and use them. The + on a function adds more, as many as you
+  like and called what you like, or what triggers are known to tell. `/` finds a block by its words. *Go on as text* turns a script into a file you write by hand.
 - **Resources**: a pixel editor that repaints the scene as you draw, sounds, and every other file.
 - **Mod**: its name and version, where the scene stands, and Play, Build, Check, and Test.
 
@@ -103,6 +104,18 @@ what happens when players use it. Hardness, light, and the like need Flint alpha
 one to the other, as many as you like, and click a wire to cut it. With the keyboard: Enter on one
 side, arrows, Enter on the other.
 
+Under each *When…* stands what it **tells** a function, and ? says what each of these is: always
+`player`, `x`, `y`, `z`, `place`, `from`, and `event`, and often more, such as `block`, `mob`, `count`,
+or `price`. A function that asks for something with one of these names gets it. A delay, a counter, and
+the like also pass on what they were told themselves. Texts can name them too: `You broke {block}`.
+
+Click *gets …* under a wire to a function, or under the function of a Runner, to see where each thing it
+asks for comes from, and to write a value of its own for this wire.
+
+A function that gets **everything else, by name** takes any number of values, called whatever you like:
+add them with *Give something more* under a wire, or with the + on `call`. Inside, *given … or else …*
+looks one up, *was given …* asks whether it is there, and *for each thing given* goes through them all.
+
 How fast the camera turns, the sounds, and their loudness are under **Mod**. While the game is in front,
 the editor draws only once a second, so that the game gets the graphics card.
 
@@ -119,8 +132,9 @@ file and then the scene. To stop using Modmancer, set it back. For `flint test`,
 line `import .modmancer_scene`; new mods have it.
 
 Public functions of your main file and of `scripts/` can be connected to components. They get what
-they ask for: a `flint.Player`, a `flint.Place`, `int` or `double` `x`, `y`, `z`, or a `string` with
-the player's name.
+they ask for: a `flint.Player`, a `flint.Place`, and `int`, `double`, `string`, or `bool` under the names
+that the trigger tells or the wire gives (`int x`, `string block`, `int count`). Without such a name a
+number is 0 and a `string` is the player's name. A `map<string, string>` gets all of them.
 
 ## Limits
 

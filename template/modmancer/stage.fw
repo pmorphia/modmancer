@@ -61,15 +61,18 @@ class Wire
     string event
     string to
     string action
+    json.value give                # values of its own for a function
 end
 
-# Who and where a signal is about. `who` is a player's name, or "" for everybody.
+# Who and where a signal is about. `who` is a player's name, or "" for everybody. `more` is what else
+# there is to tell, by name: which block, how many, and so on.
 class Signal
     string who
     int x
     int y
     int z
     int depth
+    map<string, string> more = {}
 end
 
 # A variable made on the Variables page. Scripts read and write it by the same key.
@@ -107,9 +110,9 @@ private string drop_tag = "mm_d0"
 private int since_sweep = 0
 private bool quiet = true
 private bool mends = false                                  # a flat world of our own: its ground can be put back
-private function(string, flint.Player[], string, int, int, int) returns void scripts = nobody
+private function(string, flint.Player[], string, int, int, int, map<string, string>) returns void scripts = nobody
 
-private function nobody(string script, flint.Player[] people, string who, int x, int y, int z) returns void
+private function nobody(string script, flint.Player[] people, string who, int x, int y, int z, map<string, string> given) returns void
     flint.warn("no scripts are connected")
 end
 
@@ -118,7 +121,7 @@ private function nothing(string name, flint.Player[] people, string who, int x, 
 end
 
 # Called by scene.fw while the mod loads.
-function begin(string data, string version, function(string, flint.Player[], string, int, int, int) returns void call,
+function begin(string data, string version, function(string, flint.Player[], string, int, int, int, map<string, string>) returns void call,
                function(string, flint.Player[], string, int, int, int) returns string? read) returns void
     values = read
     source = data
@@ -210,6 +213,54 @@ private function people(string who) returns flint.Player[]
         one.push(flint.player(who))
     end
     return one
+end
+
+# What a function is given, for scene.fw: under a name, or else what there is instead.
+function words(map<string, string> given, string name, string other) returns string
+    return given[name] if name in given else other
+end
+
+function number(map<string, string> given, string name, double other = 0.0) returns double
+    return flint.to_number(given[name]) if name in given else other
+end
+
+function whole(map<string, string> given, string name, int other = 0) returns int
+    return int(flint.to_number(given[name])) if name in given else other
+end
+
+function truth(map<string, string> given, string name) returns bool
+    return name in given and given[name].lower() in ["yes", "true", "1"]
+end
+
+private function joined(map<string, string> a, map<string, string> b) returns map<string, string>
+    map<string, string> out = {}
+    for name, value in a do
+        out[name] = value
+    end
+    for name, value in b do
+        out[name] = value
+    end
+    return out
+end
+
+# What a wire or a runner gives a function besides what the signal tells.
+private function with_own(json.value give, Signal s) returns map<string, string>
+    map<string, string> own = {}
+    if json.kind(give) == "object" do
+        for name in json.keys(give) do
+            match json.kind(give[name])
+                case "string" do
+                    own[name] = filled(json.as_string(give[name]), s)
+                case "number" do
+                    own[name] = tidy(json.as_double(give[name]))
+                case "bool" do
+                    own[name] = yes(json.as_bool(give[name]))
+                else do
+                    continue
+            end
+        end
+    end
+    return joined(s.more, own)
 end
 
 # Variables --------------------------------------------------------------------------------
@@ -310,6 +361,8 @@ private function value_of(string name, Signal s) returns string?
         else do
             if name in variables do
                 return stored(variables[name], s)
+            else if name in s.more do
+                return s.more[name]
             end
     end
     for p in parts do
@@ -447,7 +500,7 @@ function mm_start() returns void
         end
     end
     for l in json.items(scene["links"]) do
-        var wire = Wire(json.as_string(l["from"]), json.as_string(l["event"]), json.as_string(l["to"]), json.as_string(l["action"]))
+        var wire = Wire(json.as_string(l["from"]), json.as_string(l["event"]), json.as_string(l["to"]), json.as_string(l["action"]), l["give"])
         string key = wire.from + "." + wire.event
         if not (key in wires) do
             wires[key] = []
@@ -515,9 +568,26 @@ private function numbers(string text) returns int[]
     return out
 end
 
+private function least(int a, int b) returns int
+    return a if a < b else b
+end
+
 private function clear(int[] b) returns void
     var world = flint.overworld()
-    flint.fill(flint.place(world, b[0], b[1], b[2]), flint.place(world, b[3], b[4], b[5]), "air")
+    # All at once and unnoticed by its neighbours: a lantern would fall off its fence as an item,
+    # and a chest would spill. The game's command takes 32768 blocks at a time, in loaded places.
+    for x in 0..((b[3] - b[0]) // 32) do
+        for y in 0..((b[4] - b[1]) // 32) do
+            for z in 0..((b[5] - b[2]) // 32) do
+                int[] from = [b[0] + x * 32, b[1] + y * 32, b[2] + z * 32]
+                int[] to = [least(from[0] + 31, b[3]), least(from[1] + 31, b[4]), least(from[2] + 31, b[5])]
+                flint.block_at(flint.place(world, from[0], from[1], from[2]))      # this loads the place
+                flint.block_at(flint.place(world, to[0], to[1], to[2]))
+                flint.run("fill {from[0]} {from[1]} {from[2]} {to[0]} {to[1]} {to[2]} minecraft:air strict")
+            end
+        end
+    end
+    flint.fill(flint.place(world, b[0], b[1], b[2]), flint.place(world, b[3], b[4], b[5]), "air")      # whatever is left
     if mends do                                  # under the scene there was grass on dirt on bedrock
         for y in b[1]..b[4] do
             int deep = origin_y - y
@@ -621,6 +691,7 @@ private function build(json.value scene) returns void
     flint.save_text("mm_boxes_{pieces}", kept)
     flint.save_int("mm_box_parts", pieces + 1)
     flint.save_text("mm_built", where)
+    flint.run("kill @e[type=item,nbt={{Age:0s}}]")   # what fell off just now, such as flowers that were in the way
 end
 
 # What an earlier run left, and items that lie about from before the scene was changed.
@@ -812,21 +883,22 @@ end
 
 # Signals ----------------------------------------------------------------------------------
 
-private function fire(Part p, string event, Signal s) returns void
+private function fire(Part p, string event, Signal from, map<string, string> more = {}) returns void
     string key = p.id + "." + event
     if not (key in wires) do
         return
     end
-    if s.depth > 40 do
+    if from.depth > 40 do
         flint.warn("{p.name}: these wires go round in a circle, so the signal stops here")
         return
     end
+    var s = Signal(from.who, from.x, from.y, from.z, from.depth, joined(joined(from.more, more), {"from": p.name, "event": event}))
     for w in wires[key] do
         try
             if w.to == "" do
-                scripts(w.action, people(s.who), s.who, s.x, s.y, s.z)
+                scripts(w.action, people(s.who), s.who, s.x, s.y, s.z, with_own(w.give, s))
             else do
-                act(w.to, w.action, Signal(s.who, s.x, s.y, s.z, s.depth + 1))
+                act(w.to, w.action, Signal(s.who, s.x, s.y, s.z, s.depth + 1, s.more))
             end
         catch Error e
             flint.warn("{p.name}, {event}: {e.message}")
@@ -913,7 +985,7 @@ private function perform(string id, Part p, string action, Signal s) returns voi
                 end
                 mobs[id].push(m)
             end
-            fire(p, "spawned", s)
+            fire(p, "spawned", s, {"mob": p.text("mob", "zombie")})
         case "item" do
             flint.drop(place_of(p), flint.stack(p.text("item", "diamond"), p.whole("count", 1)))
             string mine = "execute positioned {at(p)} as @e[type=minecraft:item,tag=!mm_drop,distance=..2,sort=nearest,limit=1] run "
@@ -992,7 +1064,7 @@ private function perform(string id, Part p, string action, Signal s) returns voi
                 open_shop(p, who)
             end
         case "runner" do
-            scripts(p.text("script"), people(s.who), s.who, s.x, s.y, s.z)
+            scripts(p.text("script"), people(s.who), s.who, s.x, s.y, s.z, with_own(p.props["give"] if json.has(p.props, "give") else json.parse("null"), Signal(s.who, s.x, s.y, s.z, s.depth, joined(s.more, {"from": p.name}))))
         case "timer" do
             if action == "start" do
                 if id in stopped do
@@ -1004,7 +1076,7 @@ private function perform(string id, Part p, string action, Signal s) returns voi
                 fire(p, "ring", s)
             end
         case "delay" do
-            flint.after(p.number("seconds", 2.0), "mm_delayed", "{id}|{s.who}|{s.x}|{s.y}|{s.z}")
+            flint.after(p.number("seconds", 2.0), "mm_delayed", "{id}|{s.who}|{s.x}|{s.y}|{s.z}|{json.encode(s.more)}")
         case "chance" do
             fire(p, "yes" if flint.chance(p.number("percent", 50.0) / 100) else "no", s)
         case "counter" do
@@ -1149,7 +1221,7 @@ private function s_at(Part p) returns string
 end
 
 private function about(Signal s, flint.Player who) returns Signal
-    return Signal(flint.name(who), s.x, s.y, s.z, s.depth)
+    return Signal(flint.name(who), s.x, s.y, s.z, s.depth, s.more)
 end
 
 private function sine(double angle) returns double
@@ -1173,17 +1245,23 @@ private function count(Part p, string action, Signal s) returns void
             flint.bossbar(who, "mm_" + p.id, "{p.text("title", p.name)} {value}/{goal}", double(value) / double(goal if goal > 0 else 1), "yellow")
         end
     end
-    fire(p, "changed", s)
+    map<string, string> more = {"count": string(value), "goal": string(goal)}
+    fire(p, "changed", s, more)
     if value >= goal and action != "reset" do
         counts[p.id] = 0
-        fire(p, "reached", s)
+        fire(p, "reached", s, more)
     end
 end
 
 function mm_delayed(string data) returns void
     var cut = data.split("|")
     if cut[0] in by_id do
-        fire(by_id[cut[0]], "done", Signal(cut[1], int(cut[2]), int(cut[3]), int(cut[4]), 0))
+        map<string, string> more = {}
+        var kept = json.parse(cut.slice(5).join("|"))
+        for name in json.keys(kept) do
+            more[name] = json.as_string(kept[name])
+        end
+        fire(by_id[cut[0]], "done", Signal(cut[1], int(cut[2]), int(cut[3]), int(cut[4]), 0, more))
     end
 end
 
@@ -1214,7 +1292,7 @@ function mm_buy(flint.Player player, string data) returns void
     if flint.take(player, word(o, "price"), amount(o, "priceCount")) do
         flint.give(player, word(o, "item"), amount(o, "count"))
         flint.play_sound(player, "entity.experience_orb.pickup")
-        fire(p, "bought", here(p, flint.name(player)))
+        fire(p, "bought", here(p, flint.name(player)), {"item": word(o, "item"), "count": string(amount(o, "count")), "price": string(amount(o, "priceCount"))})
     else do
         flint.play_sound(player, "entity.villager.no")
         flint.actionbar(player, "&cYou need {amount(o, "priceCount")} {flint.pretty(word(o, "price"))}")
@@ -1308,7 +1386,7 @@ end
 # Someone comes to stand on such a block.
 private function stepped(Part b, flint.Player who, Signal s) returns void
     now = s
-    fire(b, "step", s)
+    fire(b, "step", s, {"block": flint.block_at(flint.place(flint.overworld(), s.x, s.y, s.z))})
     if b.flag("bounce") do
         flint.launch(who, 0.0, 1.0, 0.0)
     end
@@ -1435,7 +1513,7 @@ private function sensor(string event, flint.Player player, flint.Place place) re
             flint.actionbar(player, "&7This is protected")
             return false
         end
-        fire(b, event, now)
+        fire(b, event, now, {"block": flint.block_at(place)})
         if event == "used" and b.flag("lock") do
             flint.actionbar(player, "&7This is locked")
             return false
@@ -1443,7 +1521,7 @@ private function sensor(string event, flint.Player player, flint.Place place) re
     end
     for p in parts do
         if p.type == "sensor" and flint.place_x(place) == origin_x + floor(p.x) and flint.place_y(place) == origin_y + floor(p.y) and flint.place_z(place) == origin_z + floor(p.z) do
-            fire(p, event, here(p, flint.name(player)))
+            fire(p, event, here(p, flint.name(player)), {"block": flint.block_at(place)})
             if p.flag("protect") and event == "broken" do
                 allowed = false
             end
@@ -1466,9 +1544,9 @@ function mm_death(flint.Entity entity, string cause) returns void
             if flint.same(group[i], entity) do
                 group.remove_at(i)
                 var p = by_id[id]
-                fire(p, "death", here(p))
+                fire(p, "death", here(p), {"mob": p.text("mob", "zombie"), "left": string(group.length)})
                 if group.length == 0 do
-                    fire(p, "cleared", here(p))
+                    fire(p, "cleared", here(p), {"mob": p.text("mob", "zombie")})
                 end
                 return
             end

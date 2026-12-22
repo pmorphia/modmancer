@@ -480,3 +480,27 @@ body:has(.wires) :is(#guide, #halo) { z-index: 55; }
 #landing { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 9px 16px; background: var(--panel); color: var(--ink); pointer-events: none; }
 #landing .cube { animation: landing 1.6s steps(8) infinite; }
 @keyframes landing { to { transform: rotate(360deg); } }
+
+/* What triggers tell, and what functions get */
+.event > .tells { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 3px 4px; margin: 1px 0 3px; }
+.tells small { color: var(--dim); margin-right: 2px; }
+.tells span { font: calc(12px * var(--text))/1.5 var(--code); padding: 0 5px; background: var(--raised); cursor: help; }
+.tells button { padding: 0 6px; font-size: calc(12px * var(--text)); line-height: 1.5; color: var(--dim); background: none; }
+.tells button:hover { color: var(--ink); background: var(--raised); }
+.event > .gives { display: block; }
+.gives { margin: 0 0 6px 20px; font-size: .92em; }
+.gives .sum { display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 7px; text-align: left; background: none; color: var(--dim); }
+.gives .sum:hover { color: var(--ink); background: var(--raised); }
+.gives .sum .icon { width: 10px; height: 10px; margin-left: auto; flex: none; transition: transform .25s cubic-bezier(.3, 1.6, .5, 1); }
+.gives .sum[aria-expanded=true] .icon { transform: rotate(90deg); }
+.give { display: grid; grid-template-columns: minmax(62px, 34%) 1fr auto auto; align-items: center; gap: 4px; padding: 3px 7px; }
+.give > small { color: var(--dim); grid-column: 2 / 4; }
+.give input { width: 100%; min-width: 0; }
+.give .ghost { padding: 4px; }
+.give .own { text-align: left; padding: 2px 0; background: none; border-bottom: 2px dotted var(--dim); overflow: hidden; text-overflow: ellipsis; }
+.give .own:hover { color: var(--accent); }
+.give.lost_ > span { text-decoration: line-through; }
+.what { display: block; max-width: 380px; text-align: left; white-space: normal; }
+.what code { font: 600 calc(13px * var(--text)) var(--code); } .what small { display: block; color: var(--dim); }
+.menu:has(.what) { max-height: 60vh; overflow-y: auto; }
+.blocklyText.own-name { cursor: pointer; text-decoration: underline dotted; }

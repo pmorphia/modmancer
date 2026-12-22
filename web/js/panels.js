@@ -9,6 +9,7 @@ import { TYPES, GROUPS, BLOCK, KIND, TRAITS, STRENGTHS, bound, namesIn } from ".
 import { page as variablePage, pickName, suggest, known, KINDS as HOLDS } from "./vars.js";
 import { asProperty, asEvent, call, setProp } from "./drops.js";
 import { openWires } from "./wires.js";
+import { tells, tellLine, givesEditor } from "./tells.js";
 
 // Cells draw their pictures when they come into sight: there are more than a thousand blocks.
 const seen = new IntersectionObserver((entries) => { for (const e of entries) if (e.isIntersecting) { seen.unobserve(e.target); e.target.fill(); } }, { rootMargin: "120px" });
@@ -141,19 +142,22 @@ function field(c, p) {
   const e = control({ ...p, self: c.id }, v, set, (text) => { c.props[p.key] = text; S.sync(); }), lost = p.type === "text" && namesIn(v).filter((n) => !known(n));
   const kind = p.type === "flag" && e.tagName === "INPUT" ? "flag" : p.long || p.type === "script" ? "stack" : "";
   const row = h(e.tagName === "DIV" || e.tagName === "BUTTON" ? "div.row" : "label.row", { class: `row prop ${kind}`, "data-prop": p.key }, h("span", p.label), h("div.with", e, !bound(v) && p.type !== "script" || p.type === "text" ? braces(p, () => e, v, set) : null), hint, lost?.length > 0 && p.key !== "command" && h("small.lost", `Nothing is called {${lost[0]}}`));
-  return asProperty(row, p, () => c.props[p.key], set);
+  const whole = asProperty(row, p, () => c.props[p.key], set);
+  return p.type === "script" && v ? [whole, givesEditor(c.id + "|run", v, tells(c.id, c.props.when), c.props.give || {}, (give) => { E.change(() => { if (Object.keys(give).length) c.props.give = give; else delete c.props.give; }); draw(true); }, choose, () => draw(true))] : whole;
 }
 
 const nameAt = (id) => E.describe(id)?.name || "something that is gone";
 function linkRow(l, words) {
   const broken = !l.to && !E.functionList().some((f) => f.id === l.action);
-  return h("div.link", { class: broken ? "link broken" : "link", title: broken ? "This function is gone" : "" }, icon("arrow"), h("button.name_", { title: "Show it in the wires", onclick: () => openWires(l.from, l.to || "functions", l.event) }, words || (l.to ? `${nameAt(l.to)}: ${E.describe(l.to)?.type.in[l.action]}` : l.action.split(".").pop() + "()")),
+  const row = h("div.link", { class: broken ? "link broken" : "link", title: broken ? "This function is gone" : "" }, icon("arrow"), h("button.name_", { title: "Show it in the wires", onclick: () => openWires(l.from, l.to || "functions", l.event) }, words || (l.to ? `${nameAt(l.to)}: ${E.describe(l.to)?.type.in[l.action]}` : l.action.split(".").pop() + "()")),
     h("button", { title: "Disconnect", "aria-label": "Disconnect", onclick: () => { E.unlink(l); draw(true); } }, icon("close")));
+  if (l.to || broken || words) return row;
+  return [row, givesEditor(`${l.from}|${l.event}|${l.action}`, l.action, tells(l.from, l.event), l.give || {}, (give) => { E.change(() => { if (Object.keys(give).length) l.give = give; else delete l.give; }); draw(true); }, choose, () => draw(true))];
 }
 // What happens at a component, a block, or several blocks, and what each leads to.
 function events(ids, type) {
   const outs = Object.entries(type.out), one = ids.length === 1;
-  return [outs.length > 0 && h("h4", "When…"), ...outs.map(([event, label]) => asEvent(h("div.event", { "data-event": event }, h("div", label, h("button.ghost", { title: one ? "Connect" : "Call a function", onclick: (e) => one ? openWires(ids[0], "", event) : by(e, (x, y) => menu(x, y, E.functionList().map((f) => [`${f.name}()`, () => call(ids, event, f.id), "scripts"]).concat([["New script…", () => emit("go", "scripts"), "plus"]]), "When " + label)) }, icon("wire"), "then")),
+  return [outs.length > 0 && h("h4", "When…"), ...outs.map(([event, label]) => asEvent(h("div.event", { "data-event": event }, h("div", label, h("button.ghost", { title: one ? "Connect" : "Call a function", onclick: (e) => one ? openWires(ids[0], "", event) : by(e, (x, y) => menu(x, y, E.functionList().map((f) => [`${f.name}()`, () => call(ids, event, f.id), "scripts"]).concat([["New script…", () => emit("go", "scripts"), "plus"]]), "When " + label)) }, icon("wire"), "then")), tellLine(tells(ids[0], event)),
     one ? app.scene.links.filter((l) => l.from === ids[0] && l.event === event).map((l) => linkRow(l)) : h("small", `${app.scene.links.filter((l) => ids.includes(l.from) && l.event === event).length || "No"} wires from these`)), ids, event))];
 }
 const told = (id, type) => { const list = app.scene.links.filter((l) => l.to === id); return [list.length > 0 && h("h4", "Told by"), ...list.map((l) => linkRow(l, `${nameAt(l.from)}: ${type.in[l.action]}`))]; };
@@ -231,7 +235,7 @@ function draw(keep) {
     box.replaceChildren(
       h("header", mc.iconOf(t.icon, 38), h("input", { value: c.name, "aria-label": "Name", spellcheck: false, onchange: (e) => E.change(() => { c.name = e.target.value.trim() || t.label; }) })), h("p", t.about),
       ...(app.problems || []).filter((p) => p.part === c.id).map((p) => h("div.warning", p.message)),
-      ...t.props.map((p) => field(c, p)),
+      ...t.props.flatMap((p) => field(c, p)),
       h("div.row", h("span", "Position"), h("div.three", move(0), move(1), move(2))),
       h("label.row", h("span", "Faces"), h("select", { onchange: (e) => E.change(() => { c.yaw = +e.target.value; }) }, ["South", "South-west", "West", "North-west", "North", "North-east", "East", "South-east"].map((n, i) => h("option", { value: i * 45, selected: c.yaw === i * 45 }, n)))),
       ...events([c.id], t), ...told(c.id, t),

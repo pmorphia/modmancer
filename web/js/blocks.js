@@ -1,10 +1,11 @@
 // How script blocks behave: the arguments that a "when" or a function shows as blocks to pull out,
 // the places for them where a function is called, and the words that say what an empty place means.
 import { app, ask, menu, h, blip } from "./util.js";
-import { ARGS, EVENTS, SIGNATURES, KINDS, ownArgs, commandArgs, kindOf, labelOf } from "./generate.js";
+import { everyTold } from "./tells.js";
+import { ARGS, EVENTS, SIGNATURES, KINDS, MORE, ownArgs, commandArgs, kindOf, labelOf } from "./generate.js";
 
-const CHECK = { int: "Number", double: "Number", string: "String", bool: "Boolean", Player: "Player", Entity: "Entity", Place: "Place", World: "World", Stack: "Stack" };
-const HATS = ["m_event", "m_function", "m_value", "m_command", "m_key", "m_used", "m_each_player", "m_count"];
+const CHECK = { int: "Number", double: "Number", string: "String", bool: "Boolean", Player: "Player", Entity: "Entity", Place: "Place", World: "World", Stack: "Stack", [MORE]: "Given" };
+const HATS = ["m_event", "m_function", "m_value", "m_command", "m_key", "m_used", "m_each_player", "m_count", "m_each_given"];
 const RESERVED = /^(and|or|not|if|else|elif|end|do|for|in|while|match|case|return|returns|function|class|struct|enum|import|as|is|var|const|private|public|true|false|null|this|super|try|catch|finally|throw|break|continue|int|double|string|bool|char|float|map|set|otherwise|defer|lock|spawn|yield|async|await|interface|extends|implements|type|with|print|flint|tidy|new|abstract|static|override|step|units|unit|test|assert)$/;
 const quietly = (f) => { Blockly.Events.disable(); try { return f(); } finally { Blockly.Events.enable(); } };
 
@@ -53,8 +54,9 @@ function shape(b, args) {
   if (b.shape_ === now) return;
   b.shape_ = now;
   quietly(() => {
-    for (const i of [...b.inputList]) if (/^P_/.test(i.name)) { i.connection.targetBlock()?.dispose(false); b.removeInput(i.name); }
-    args.forEach((_, i) => { b.appendValueInput("P_" + i); const next = b.getInput("ADD") ? "ADD" : "DO"; if (b.getInput(next)) b.moveInputBefore("P_" + i, next); });
+    for (const i of [...b.inputList]) if (/^[PR]_/.test(i.name)) { i.connection?.targetBlock()?.dispose(false); b.removeInput(i.name); }
+    const next = b.getInput("ADD") ? "ADD" : "DO", put = (name) => { if (b.getInput(next)) b.moveInputBefore(name, next); };
+    args.forEach((_, i) => { if (i && i % 5 === 0) { b.appendEndRowInput("R_" + i); put("R_" + i); } b.appendValueInput("P_" + i); put("P_" + i); });      // many of them go on below
   });
 }
 function fill(b) {
@@ -77,14 +79,15 @@ function setParams(b, params) {
 }
 const clean = (name) => name.toLowerCase().trim().replace(/[^a-z0-9_]+/g, "_").replace(/^[^a-z]+|_+$/g, "");
 async function editParam(b, old) {
-  const params = b.params_, now = params.find((p) => p.n === old), wrong = (n) => !clean(n) ? "Give it a name that starts with a letter" : RESERVED.test(clean(n)) ? "This word has a meaning of its own, choose another" : params.some((p) => p !== now && p.n === clean(n)) ? "It gets something with this name already" : "";
+  const params = b.params_, now = params.find((p) => p.n === old), split = (text) => old ? [text] : text.split(",").filter((t) => t.trim());
+  const wrong = (text, { k }) => { const l = split(text).map(clean); return !l.length || l.includes("") ? "Give it a name that starts with a letter" : l.some((n) => RESERVED.test(n)) ? `“${l.find((n) => RESERVED.test(n))}” has a meaning of its own, choose another` : new Set(l).size < l.length || params.some((p) => p !== now && l.includes(p.n)) ? "It gets something with this name already" : k === "more" && (l.length > 1 || params.some((p) => p !== now && p.k === "more")) ? "Once is enough: it holds all there is" : ""; };
   let i = 1; while (params.some((p) => p.n === "value" + i)) i++;
-  const v = await ask(old ? "Change what it gets" : "It also gets…", [{ key: "k", label: "What", value: now?.k || "number", options: Object.entries(KINDS).map(([k, x]) => [k, x[0]]) }, { key: "n", label: "Called", value: old || "value" + i, check: wrong, hint: "It becomes a block that you can pull out and use inside." }], old ? "Change it" : "Add it");
+  const v = await ask(old ? "Change what it gets" : "It also gets…", [{ key: "k", label: "What", value: now?.k || "number", options: Object.entries(KINDS).map(([k, x]) => [k, x[0]]) }, { key: "n", label: "Called", value: old || "value" + i, check: wrong, hint: old ? "It is a block that you can pull out and use inside." : "Any name you like. For several at once, put commas between them." }], old ? "Change it" : "Add it");
   if (!v || b.isDeadOrDying()) return;
-  const n = clean(v.n);
+  const names = split(v.n).map(clean), n = names[0];
   Blockly.Events.setGroup(true);
   if (now && n !== old) renameArg(b, old, n);
-  setParams(b, now ? params.map((p) => p === now ? { n, k: v.k } : p) : [...params, { n, k: v.k }]);
+  setParams(b, now ? params.map((p) => p === now ? { n, k: v.k } : p) : [...params, ...names.map((n) => ({ n, k: v.k }))]);
   tend(b.workspace);
   Blockly.Events.setGroup(false);
   blip("place_wood", 1.3);
@@ -101,6 +104,15 @@ function editMenu(b, n, x, y) {
   const i = b.params_.findIndex((p) => p.n === n), move = (d) => () => { const l = [...b.params_]; [l[i], l[i + d]] = [l[i + d], l[i]]; setParams(b, l); tend(b.workspace); };
   menu(x, y, [["Change…", () => editParam(b, n), "pencil"], ...(i > 0 ? [["Move left", move(-1)]] : []), ...(i < b.params_.length - 1 ? [["Move right", move(1)]] : []), ["Take it away", () => { setParams(b, b.params_.filter((p) => p.n !== n)); tend(b.workspace); blip("remove"); }, "trash"]], `${labelOf(n)}: ${KINDS[b.params_[i]?.k]?.[0] || ""}`);
 }
+// What + offers: a name of one's own, everything at once, or what triggers are known to tell.
+function addMenu(b, x, y) {
+  const has = (n) => b.params_.some((p) => p.n === n), add = (list) => () => { Blockly.Events.setGroup(true); setParams(b, [...b.params_, ...list.filter((p) => !has(p.n)).map(({ n, k }) => ({ n, k }))]); tend(b.workspace); Blockly.Events.setGroup(false); blip("place_wood", 1.3); };
+  const row = (n, about) => h("span.what", h("code", n), h("small", about)), place = ["x", "y", "z"].map((n) => ({ n, k: "whole" }));
+  menu(x, y, [[row("A name of your own…", "As many as you like, each a number, a text, a player, or something else"), () => editParam(b), "plus"],
+    ...(b.params_.some((p) => p.k === "more") ? [] : [[row("Everything else, by name", "Any number of values, called what you like where the function is used"), add([{ n: has("given") ? "given_too" : "given", k: "more" }]), "plus"]]), null,
+    ...(has("player") ? [] : [[row("player", "Who it is about. Every trigger tells it"), add([{ n: "player", k: "player" }])]]), ...(["x", "y", "z"].every(has) ? [] : [[row("x, y, z", "Where it happens. Every trigger tells it"), add(place)]]),
+    ...everyTold().filter((t) => !has(t.n)).map((t) => [row(t.n, `${t.about[0].toUpperCase() + t.about.slice(1)}. Told by: ${[...t.by].join(", ")}`), add([t])])], "It also gets…");
+}
 const PLUS = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" shape-rendering="crispEdges"><rect width="22" height="22" fill="#000" opacity=".28"/><path d="M9 4h4v5h5v4h-5v5H9v-5H4V9h5z" fill="#fff"/></svg>');
 
 // Calls: a place for each thing the function gets --------------------------------------------
@@ -113,12 +125,17 @@ function shapeCall(b, params) {
   if (JSON.stringify(b.params_) === JSON.stringify(params)) return;
   quietly(() => {
     const kept = new Map(), kinds = new Map((b.params_ || []).map((p) => [p.n, p.k]));
-    for (const i of [...b.inputList]) if (/^A_/.test(i.name)) {
+    for (const i of [...b.inputList]) if (/^B_/.test(i.name)) b.removeInput(i.name); else if (/^A_/.test(i.name)) {
       const t = i.connection.targetBlock();
       if (t) { if (t.isShadow() && kinds.get(i.name.slice(2)) !== params.find((p) => "A_" + p.n === i.name)?.k) t.dispose(false); else { if (t.isShadow()) kept.set(i.name, { state: i.connection.getShadowState(true) }); else { t.outputConnection.disconnect(); kept.set(i.name, { block: t }); } } }
       i.connection.setShadowState(null); b.removeInput(i.name);
     }
+    b.more_ ||= []; b.gives_ = params.some((p) => p.k === "more");
+    let put = 0;
     for (const p of params) {
+      if (p.k === "more") continue;
+      if (put && put % 3 === 0) b.appendEndRowInput("B_" + put);
+      put++;
       const name = "A_" + p.n, c = b.appendValueInput(name).appendField(labelOf(p.n, KINDS[p.k][1])).connection, type = KINDS[p.k][1];
       if (type !== "string") c.setCheck(type === "Player" || type === "Entity" ? ["Player", "Entity"] : CHECK[type]);
       const k = kept.get(name);
@@ -126,7 +143,49 @@ function shapeCall(b, params) {
       if (k?.block && !k.block.isDeadOrDying()) c.connect(k.block.outputConnection);      // does nothing when it no longer fits
     }
     b.params_ = params;
+    shapeGiven(b);
   });
+}
+// The values with names of one's own that a call gives to a function that gets everything else.
+function shapeGiven(b) {
+  // What was in a place goes along to its new name, and comes back when taking it away is undone.
+  const kept = new Map(), were = b.inputList.filter((i) => /^G_/.test(i.name)).map((i) => i.name.slice(2)), past = b.past_ ||= new Map();
+  const renamed = were.length === b.more_.length ? new Map(were.map((n, i) => ["G_" + n, "G_" + b.more_[i]])) : new Map();
+  for (const i of [...b.inputList]) if (/^H_/.test(i.name)) b.removeInput(i.name); else if (/^G_|^MORE$/.test(i.name)) {
+    const c = i.connection, t = c?.targetBlock();
+    if (t && !t.isShadow()) { t.outputConnection.disconnect(); kept.set(renamed.get(i.name) || i.name, t); } else if (t) { const s = c.getShadowState(true); past.set(i.name, s); kept.set(renamed.get(i.name) || i.name, s); }
+    c?.setShadowState(null); b.removeInput(i.name);
+  }
+  if (!b.gives_) return;
+  let put = b.params_.filter((p) => p.k !== "more").length;
+  for (const n of b.more_) {
+    if (put && put % 3 === 0) b.appendEndRowInput("H_" + put);
+    put++;
+    const label = new Blockly.FieldLabel(labelOf(n) + ":", "own-name"), c = b.appendValueInput("G_" + n).appendField(label).connection, k = kept.get("G_" + n) || past.get("G_" + n);
+    label.setTooltip("Click to change"); label.CLICKABLE = true; label.isClickable = () => true; label.showEditor_ = () => givenMenu(b, n, label);
+    c.setShadowState(k && !k.outputConnection ? k : START.text);
+    if (k?.outputConnection && !k.isDeadOrDying()) c.connect(k.outputConnection);
+  }
+  b.appendDummyInput("MORE").appendField(new Blockly.FieldImage(PLUS, 22, 22, "Give something more", () => !b.isInFlyout && nameGiven(b)));
+}
+function setGiven(b, more) {
+  const before = JSON.stringify(b.saveExtraState());
+  quietly(() => { b.more_ = more; shapeGiven(b); });
+  Blockly.Events.fire(new (Blockly.Events.get(Blockly.Events.BLOCK_CHANGE))(b, "mutation", null, before, JSON.stringify(b.saveExtraState())));
+}
+async function nameGiven(b, old) {
+  let i = 1; while (b.more_.includes("value" + i)) i++;
+  const split = (text) => old ? [text] : text.split(",").filter((t) => t.trim());
+  const v = await ask(old ? "Call it something else" : "Give something more", [{ key: "n", label: "Called", value: old || "value" + i, hint: old ? "The function finds it under this name." : "The function finds it under this name. For several at once, put commas between them.", check: (t) => { const l = split(t).map(clean); return !l.length || l.includes("") ? "Give it a name that starts with a letter" : new Set(l).size < l.length || l.some((n) => n !== old && (b.more_.includes(n) || b.params_.some((p) => p.n === n && p.k !== "more"))) ? "It gets something with this name already" : ""; } }], old ? "Change it" : "Add it");
+  if (!v || b.isDeadOrDying()) return;
+  const names = split(v.n).map(clean);
+  setGiven(b, old ? b.more_.map((n) => n === old ? names[0] : n) : [...b.more_, ...names]);
+  blip("place_wood", 1.3);
+}
+function givenMenu(b, n, label) {
+  if (b.isInFlyout) return;
+  const r = label.getSvgRoot().getBoundingClientRect();
+  menu(r.x, r.bottom + 6, [["Call it something else…", () => nameGiven(b, n), "pencil"], ["Take it away", () => { setGiven(b, b.more_.filter((x) => x !== n)); blip("remove"); }, "trash"]], labelOf(n));
 }
 
 // Empty places say what is meant ---------------------------------------------------------------
@@ -149,6 +208,8 @@ export function tend(ws) {
   for (const type of HATS) for (const b of ws.getBlocksByType(type)) { shape(b, ownArgs(b)); fill(b); }
   const functions = new Map(ws.getBlocksByType("m_function").map((b) => [b.getFieldValue("NAME"), b.params_]));
   for (const b of ws.getBlocksByType("m_call")) { const p = functions.get(b.getFieldValue("F")); if (p) shapeCall(b, p.map((x) => ({ ...x }))); }
+  // A function further down was not there yet when the block that calls it was read.
+  for (const b of ws.getAllBlocks(false)) for (const key of ["F", "handler"]) { const f = b.getField(key), now = f?.getOptions && f.getOptions(false).find((o) => o[1] === f.getValue()); if (now && now[0] !== f.getText()) quietly(() => { f.doValueUpdate_(f.getValue()); f.forceRerender(); }); }
   for (const b of ws.getBlocksByType("m_arg")) {
     const t = isChip(b) ? ownArgs(homeOf(b)).find(([n]) => n === b.getFieldValue("A"))?.[1] : knownAt(b).get(b.getFieldValue("A"));
     if (t && t !== b.kind_) { b.kind_ = t; quietly(() => b.setOutput(true, CHECK[t])); b.getField("A").forceRerender?.(); }
@@ -209,10 +270,11 @@ export function attach(B) {
       this.params_ = [];
       this.saveExtraState = () => ({ params: this.params_ });
       this.loadExtraState = (s) => { this.params_ = s.params || []; shape(this, ownArgs(this)); };
-      this.getInput("ADD").appendField(new B.FieldImage(PLUS, 22, 22, "Add something it gets", () => !this.isInFlyout && editParam(this)));
+      this.getInput("ADD").appendField(new B.FieldImage(PLUS, 22, 22, "Add something it gets", (f) => { if (this.isInFlyout) return; const r = f.getSvgRoot().getBoundingClientRect(); addMenu(this, r.x, r.bottom + 6); }));
     }
     shape(this, ownArgs(this));
   });
-  more(["m_call"], function () { this.params_ = []; this.saveExtraState = () => this.params_.length ? { params: this.params_ } : null; this.loadExtraState = (s) => shapeCall(this, s.params || []); });
+  more(["m_call"], function () { this.params_ = []; this.more_ = []; this.saveExtraState = () => this.params_.length ? { params: this.params_, ...(this.more_.length ? { more: this.more_ } : {}) } : null; this.loadExtraState = (s) => { this.more_ = s.more || []; if (JSON.stringify(this.params_) === JSON.stringify(s.params || [])) quietly(() => shapeGiven(this)); else shapeCall(this, s.params || []); }; });
+  more(["m_event"], function () { this.setTooltip(() => { const l = EVENTS[this.getFieldValue("E")]?.[1] || []; return l.length ? "Tells " + l.map(([n, t]) => labelOf(n, t)).join(", ") + ". Pull them out to use them" : "Tells nothing more: it is not about anyone. Use “for every player” to reach players"; }); });
 }
 export { HATS };

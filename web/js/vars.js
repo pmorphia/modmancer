@@ -3,6 +3,7 @@
 import { app, $, h, icon, ask, confirm, menu, popover, toast, blip, on, emit } from "./util.js";
 import * as E from "./editor.js";
 import { NAME, namesIn } from "./components.js";
+import { everyTold } from "./tells.js";
 
 const ALWAYS = { player: ["text", "The name of the player it is about"], players: ["number", "How many players are online"], target: ["text", "The player, for commands"], x: ["number", "Where it happens"], y: ["number", "How high it happens"], z: ["number", "Where it happens"] };
 export const KINDS = { number: "Number", text: "Text", yes: "Yes or no" };
@@ -16,6 +17,7 @@ export function variables() {
   for (const c of app.scene.components) if (c.type === "counter" && slug(c.name)) add({ name: slug(c.name), type: "number", group: "Counters in the scene", about: `What ${c.name} has counted` });
   for (const v of app.project.values || []) add({ name: v.name, type: v.type, script: v.module, group: { variable: "From your scripts", saved: "Saved for each player", function: "Worked out by functions" }[v.source], about: v.source === "function" ? `What ${v.member}() in ${file(v)} gives back` : `In ${file(v)}`, thing: v.source === "function" ? `script:${v.module}.${v.member}` : null });
   for (const [name, [type, about]] of Object.entries(ALWAYS)) add({ name, type, about, group: "Always there" });
+  for (const t of everyTold()) add({ name: t.n, type: t.k === "whole" ? "number" : "text", about: `${t.about[0].toUpperCase() + t.about.slice(1)}. Told by: ${[...t.by].join(", ")}`, group: "Told by triggers" });
   return out;
 }
 export const known = (name) => variables().some((v) => v.name === name);

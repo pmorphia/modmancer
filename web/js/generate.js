@@ -17,14 +17,18 @@ export const EVENTS = {
   start: ["the world starts", []], stop: ["the world stops", []], tick: ["the game ticks, 20 times a second", []],
 };
 export const SIGNATURES = { full: ["the player and place", [["player", "Player"], ["x", "int"], ["y", "int"], ["z", "int"]]], player: ["the player", [["player", "Player"]]], place: ["the place", [["x", "int"], ["y", "int"], ["z", "int"]]], none: ["nothing", []], each: ["each creature", [["entity", "Entity"], ["data", "string"]]], menu: ["a menu's player", [["player", "Player"], ["data", "string"]]] };
-export const ARGS = { player: ["the player", "Player"], entity: ["the creature", "Entity"], place: ["the place", "Place"], block: ["the block's id", "string"], message: ["the message", "string"], stack: ["the item in hand", "Stack"], amount: ["the damage", "double"], cause: ["the cause", "string"], world: ["the world", "World"], x: ["x", "int"], y: ["y", "int"], z: ["z", "int"], data: ["the data", "string"] };
+export const ARGS = { player: ["the player", "Player"], entity: ["the creature", "Entity"], place: ["the place", "Place"], block: ["the block's id", "string"], message: ["the message", "string"], stack: ["the item in hand", "Stack"], amount: ["the damage", "double"], cause: ["the cause", "string"], world: ["the world", "World"], x: ["x", "int"], y: ["y", "int"], z: ["z", "int"], data: ["the data", "string"], given: ["everything else", "map<string, string>"] };
 // What a function can get, as people choose it, and the type that is in Flywheel.
 export const KINDS = {
   player: ["a player", "Player"], entity: ["a creature", "Entity"], place: ["a place", "Place"], number: ["a number", "double"], whole: ["a whole number", "int"], text: ["a text", "string"], yes: ["yes or no", "bool"],
   item: ["a kind of item", "string"], block: ["a kind of block", "string"], mob: ["a kind of creature", "string"], stack: ["an item with its count", "Stack"], effect: ["an effect", "string"], sound: ["a sound", "string"], particle: ["a particle", "string"], world: ["a world", "World"],
+  more: ["everything else, by name", "map<string, string>"],
 };
+export const MORE = KINDS.more[1];
 export const kindOf = (type) => Object.keys(KINDS).find((k) => KINDS[k][1] === type) || "text";
-export const labelOf = (name, type) => ARGS[name] && (!type || ARGS[name][1] === type) ? ARGS[name][0] : name.replace(/_/g, " ");
+// Names stay as their author wrote them, but for those that say who or what it is all about.
+const SPOKEN = ["player", "entity", "place", "world", "stack", "given"];
+export const labelOf = (name, type) => SPOKEN.includes(name) && (!type || ARGS[name][1] === type) ? ARGS[name][0] : name.replace(/_/g, " ");
 // What a block tells the blocks inside it: pairs of a name and a type.
 export function ownArgs(b) {
   const F = (n) => b.getFieldValue(n);
@@ -36,6 +40,7 @@ export function ownArgs(b) {
     case "m_key": case "m_each_player": return [["player", "Player"]];
     case "m_used": return [["player", "Player"], ["stack", "Stack"]];
     case "m_count": return [[F("NAME"), "int"]];
+    case "m_each_given": return [["name", "string"], ["value", "string"]];
   }
   return [];
 }
@@ -44,10 +49,29 @@ export const commandArgs = (usage) => [...usage.matchAll(/[<[](\w+):(\w+)[>\]]/g
 const typeName = (t) => /^[A-Z]/.test(t) ? "flint." + t : t;
 const identifier = (name) => "v_" + name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
 
+const PACKS = `private function mm_pack(map<string, string> given) returns string
+    string[] out = []
+    for name, value in given do
+        out.push(name + "=" + value.replace("%", "%25").replace("|", "%7C").replace("&", "%26"))
+    end
+    return out.join("&")
+end
+
+private function mm_unpack(string text) returns map<string, string>
+    map<string, string> out = {}
+    for one in text.split("&") do
+        int at = one.find("=")
+        if at > 0 do
+            out[one.slice(0, at)] = one.slice(at + 1).replace("%26", "&").replace("%7C", "|").replace("%25", "%")
+        end
+    end
+    return out
+end
+`.split("\n");
 // globals: the variables made on the Variables page.
 export function generate(workspace, script, api, globals = []) {
   const problems = [], functions = [], starts = [], used = new Set(), names = new Map();
-  let count = 0, tidy = false;
+  let count = 0, tidy = false, packs = false;
   const problem = (block, text) => problems.push({ id: block.id, text });
   const variable = (id) => {
     const v = workspace.getVariableMap().getVariableById(id);
@@ -69,6 +93,7 @@ export function generate(workspace, script, api, globals = []) {
       if (v.t === "double") { tidy = true; return `tidy(${v.c})`; }
       return `string(${v.c})`;
     }
+    if (want === "bool" && v.t === "string") return `(${v.c}.lower() in ["yes", "true", "1"])`;
     if ((want === "double" || want === "int") && v.t === "string") return want === "int" ? `flint.to_int(${v.c})` : `flint.to_number(${v.c})`;
     if (want === "Player" && v.t === "Entity") return `flint.as_player(${v.c})`;
     if (want === "Place" && (v.t === "Player" || v.t === "Entity")) return `flint.place_of(${v.c})`;
@@ -77,6 +102,9 @@ export function generate(workspace, script, api, globals = []) {
     problem(block, `${v.t.toLowerCase()} does not fit here: this needs ${want.toLowerCase()}`);
     return v.c;
   }
+  // Where "everything else, by name" is, for the blocks that look something up in it.
+  const given = (b, ctx) => { const a = Object.entries(ctx.args).find(([, v]) => v.t === MORE); if (!a) problem(b, "This belongs in a function that gets everything else: press + on it and choose “everything else, by name”"); return a ? a[1].c : "{}"; };
+  const named = (b) => literal(String(b.getFieldValue("N") || "").toLowerCase().trim().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, ""));
   // A variable of the Variables page, read or written.
   const STORE = { number: ["number", "double"], text: ["text", "string"], yes: ["bool", "bool"] };
   function shared(block, name, ctx) {
@@ -114,6 +142,7 @@ export function generate(workspace, script, api, globals = []) {
     if (want === "Place" && ctx.args.x) return "flint.place(flint.overworld(), x, y, z)";
     if (want === "World") return player ? `flint.world(${player.c})` : "flint.overworld()";
     if (want === "Stack" && (ctx.args.stack || player)) return ctx.args.stack ? ctx.args.stack.c : `flint.held(${player.c})`;
+    if (want === MORE) return Object.values(ctx.args).find((a) => a.t === MORE)?.c || "{}";
     if (want === "string") return '""';
     if (want === "bool") return "false";
     if (want === "int" || want === "double") return "0";
@@ -170,7 +199,7 @@ export function generate(workspace, script, api, globals = []) {
       case "m_round": return { c: `int(${V("A", "double")} + 0.5)`, t: "int" };
       case "m_compare": {
         const op = F("O"), [x, y] = ["A", "B"].map((n) => inputOf(b, n)).map((i) => i ? full(i, expr(i, ctx)) : { c: "0", t: "int" });
-        const number = (v) => v.t === "int" || v.t === "double", type = x.t === y.t ? x.t : number(x) && number(y) ? "double" : "string";
+        const number = (v) => v.t === "int" || v.t === "double", type = x.t === y.t ? x.t : number(x) && number(y) || /[<>]/.test(op) && (number(x) || number(y)) ? "double" : "string";
         if (["Player", "Entity"].includes(type)) return { c: `${op === "!=" ? "not " : ""}flint.same(${x.c}, ${y.c})`, t: "bool" };
         if (/[<>]/.test(op) && (type === "bool" || /^[A-Z]/.test(type))) problem(b, "Only numbers can be larger or smaller");
         return { c: `(${fit(x, type, b)} ${op} ${fit(y, type, b)})`, t: "bool" };
@@ -186,6 +215,8 @@ export function generate(workspace, script, api, globals = []) {
       case "m_case": return { c: `${V("A", "string")}.${F("O")}()`, t: "string" };
       case "m_holds": return { c: `(flint.item_id(flint.held(${V("P", "Player")})) == ${wide(V("I", "string"), inputOf(b, "I"))})`, t: "bool" };
       case "m_is_kind": return { c: `(flint.kind(${V("E", "Entity")}) == ${wide(V("I", "string"), inputOf(b, "I"))})`, t: "bool" };
+      case "m_given": { const g = given(b, ctx), n = named(b); return { c: `(${g}[${n}] if ${n} in ${g} else ${V("E", "string")})`, t: "string" }; }
+      case "m_has_given": return { c: `(${named(b)} in ${given(b, ctx)})`, t: "bool" };
       case "m_auto": return { c: '""', t: "string" };
       case "m_var": { const v = shared(b, F("V"), ctx); return v ? { c: v.read, t: v.t } : { c: "0", t: "int" }; }
       case "m_choose": {
@@ -217,6 +248,11 @@ export function generate(workspace, script, api, globals = []) {
           out.push(`${pad}for index_${n} in 0..<flint.player_count() do`, `${pad}    var player_${n} = flint.player_at(index_${n})`, ...inside("DO", { ...ctx, loop: true, args: { ...ctx.args, player: { c: `player_${n}`, t: "Player" } } }), `${pad}end`);
           break;
         }
+        case "m_each_given": {
+          const n = ++count;
+          out.push(`${pad}for name_${n}, value_${n} in ${given(b, ctx)} do`, ...inside("DO", { ...ctx, loop: true, args: { ...ctx.args, name: { c: `name_${n}`, t: "string" }, value: { c: `value_${n}`, t: "string" } } }), `${pad}end`);
+          break;
+        }
         case "m_wait": {                    // the rest becomes a function that is called later
           const name = `${script}_later_${++count}`, pack = [], open = [], args = {}, lost = [];
           let at = 0;
@@ -225,6 +261,7 @@ export function generate(workspace, script, api, globals = []) {
             else if (v.t === "string") { pack.push(`${v.c}.replace("|", "/")`); open.push(`    var ${key} = mm_cut[${at++}]`); }
             else if (["int", "double", "bool"].includes(v.t)) { pack.push(`string(${v.c})`); open.push(`    var ${key} = ${v.t}(mm_cut[${at++}])`); }
             else if (v.t === "Place") { pack.push(`flint.world_id(flint.place_world(${v.c}))`, ...["x", "y", "z"].map((a) => `string(flint.place_${a}(${v.c}))`)); open.push(`    var ${key} = flint.place(flint.world_named(mm_cut[${at}]), int(mm_cut[${at + 1}]), int(mm_cut[${at + 2}]), int(mm_cut[${at + 3}]))`); at += 4; }
+            else if (v.t === MORE) { packs = true; pack.push(`mm_pack(${v.c})`); open.push(`    var ${key} = mm_unpack(mm_cut[${at++}])`); }
             else { lost.push(key); continue; }
             args[key] = { c: key, t: v.t };
           }
@@ -243,7 +280,11 @@ export function generate(workspace, script, api, globals = []) {
         case "m_call": {
           const n = F("F"), target_ = tops.find((t) => t.type === "m_function" && t.getFieldValue("NAME") === n);
           if (!n) { problem(b, "Choose a function"); break; }
-          const given = (target_ ? ownArgs(target_) : []).map(([a, t]) => {
+          const values = (target_ ? ownArgs(target_) : []).map(([a, t]) => {
+            if (t === MORE) {                // the named values of this call
+              const all = (b.more_ || []).map((k) => { const i = inputOf(b, "G_" + k); return `${literal(k)}: ${i ? fit(expr(i, ctx), "string", i) : '""'}`; });
+              return all.length ? `{${all.join(", ")}}` : value(b, "A_" + a, t, ctx);
+            }
             const here = ctx.args[a], inner = inputOf(b, "A_" + a);
             if (inner) return fit(expr(inner, ctx), t, inner);
             if (here && here.t === t) return here.c;
@@ -251,7 +292,7 @@ export function generate(workspace, script, api, globals = []) {
             if (["x", "y", "z"].includes(a) && ctx.args.player) return `flint.place_${a}(flint.place_of(${ctx.args.player.c}))`;
             return value(b, "A_" + a, t, ctx);
           });
-          out.push(`${pad}${n}(${given.join(", ")})`);
+          out.push(`${pad}${n}(${values.join(", ")})`);
           break;
         }
         default: { const f = api.get(b.type); if (f) out.push(pad + call(b, f, ctx).c); }
@@ -289,6 +330,6 @@ export function generate(workspace, script, api, globals = []) {
   const zero = { double: "0.0", string: '""', bool: "false", Player: '""', Place: "null" }, held = { Player: "string", Place: "flint.Place?" };
   const code = ["# Written by Modmancer from the blocks of this script; changes made here are lost.", "import flint", "",
     ...[...names.values()].map((v) => `${held[v.type] || v.type} ${v.name} = ${zero[v.type]}`), ...(names.size ? [""] : []), ...starts, ...(starts.length ? [""] : []),
-    ...functions.flatMap((f) => [...f, ""]), ...(tidy ? ["private function tidy(double n) returns string", "    return string(int(n)) if n == double(int(n)) else string(n)", "end", ""] : [])].join("\n");
+    ...functions.flatMap((f) => [...f, ""]), ...(packs ? PACKS : []), ...(tidy ? ["private function tidy(double n) returns string", "    return string(int(n)) if n == double(int(n)) else string(n)", "end", ""] : [])].join("\n");
   return { code, problems };
 }
