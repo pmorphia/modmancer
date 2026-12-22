@@ -1,0 +1,936 @@
+# Plays a Modmancer scene in the game: builds its blocks, spawns its components, and carries
+# signals along its wires. Modmancer writes this file again when it is opened; your own code
+# belongs in scripts/ or in the mod's main file.
+import flint
+import json
+
+class Part
+    string id
+    string type
+    string name
+    double x
+    double y
+    double z
+    double yaw
+    json.value props
+
+    function text(string key, string fallback = "") returns string
+        if json.has(this.props, key) and json.kind(this.props[key]) == "string" do
+            return json.as_string(this.props[key])
+        end
+        return fallback
+    end
+
+    function number(string key, double fallback = 0.0) returns double
+        if json.has(this.props, key) and json.kind(this.props[key]) == "number" do
+            return json.as_double(this.props[key])
+        end
+        return fallback
+    end
+
+    function whole(string key, int fallback = 0) returns int
+        return int(this.number(key, double(fallback)))
+    end
+
+    function flag(string key) returns bool
+        return json.has(this.props, key) and json.kind(this.props[key]) == "bool" and json.as_bool(this.props[key])
+    end
+
+    function list(string key) returns json.value[]
+        json.value[] none = []
+        if json.has(this.props, key) and json.kind(this.props[key]) == "array" do
+            return json.items(this.props[key])
+        end
+        return none
+    end
+end
+
+class Wire
+    string from
+    string event
+    string to
+    string action
+end
+
+# Who and where a signal is about. `who` is a player's name, or "" for everybody.
+class Signal
+    string who
+    int x
+    int y
+    int z
+    int depth
+end
+
+private string source = ""
+private string stamp = ""
+private Part[] parts = []
+private map<string, Part> by_id = {}
+private map<string, Wire[]> wires = {}
+private map<string, flint.Entity> living = {}
+private map<string, flint.Entity[]> mobs = {}
+private map<string, bool> inside = {}
+private map<string, int> counts = {}
+private map<string, bool> switched = {}
+private map<string, bool> stopped = {}
+private int origin_x = 0
+private int origin_y = 0
+private int origin_z = 0
+private bool playing = false
+private bool quiet = true
+private function(string, flint.Player[], string, int, int, int) returns void scripts = nobody
+
+private function nobody(string script, flint.Player[] people, string who, int x, int y, int z) returns void
+    flint.warn("no scripts are connected")
+end
+
+# Called by scene.fw while the mod loads.
+function begin(string data, string version, function(string, flint.Player[], string, int, int, int) returns void call) returns void
+    source = data
+    stamp = version
+    scripts = call
+    flint.on("start", "mm_start")
+    flint.on("join", "mm_join")
+    flint.on("leave", "mm_leave")
+    flint.on("use_entity", "mm_use_entity")
+    flint.on("use_block", "mm_use_block")
+    flint.on("break_block", "mm_break_block")
+    flint.on("death", "mm_death")
+end
+
+# Places -----------------------------------------------------------------------------------
+
+private function floor(double n) returns int
+    int whole = int(n)
+    return whole - 1 if double(whole) > n else whole
+end
+
+private function spot(int x, int y, int z) returns flint.Place
+    return flint.place(flint.overworld(), origin_x + x, origin_y + y, origin_z + z)
+end
+
+private function place_of(Part p) returns flint.Place
+    return spot(floor(p.x), floor(p.y), floor(p.z))
+end
+
+private function world_x(Part p) returns double
+    return p.x + double(origin_x)
+end
+
+private function world_y(Part p) returns double
+    return p.y + double(origin_y)
+end
+
+private function world_z(Part p) returns double
+    return p.z + double(origin_z)
+end
+
+# A part's exact position, as commands write it.
+private function at(Part p, double up = 0.0) returns string
+    return "{world_x(p):.3f} {world_y(p) + up:.3f} {world_z(p):.3f}"
+end
+
+private function near(flint.Entity who, Part p, double radius) returns bool
+    double dx = flint.x(who) - world_x(p)
+    double dy = flint.y(who) - world_y(p)
+    double dz = flint.z(who) - world_z(p)
+    return dx * dx + dy * dy + dz * dz <= radius * radius
+end
+
+private function within(flint.Entity who, Part p) returns bool
+    double dx = flint.x(who) - world_x(p)
+    double dy = flint.y(who) - world_y(p)
+    double dz = flint.z(who) - world_z(p)
+    double w = p.number("width", 3.0) / 2
+    double d = p.number("depth", 3.0) / 2
+    return dx >= -w and dx <= w and dz >= -d and dz <= d and dy >= -0.6 and dy <= p.number("height", 3.0)
+end
+
+private function everyone() returns flint.Player[]
+    flint.Player[] all = []
+    for i in 0..<flint.player_count() do
+        all.push(flint.player_at(i))
+    end
+    return all
+end
+
+private function people(string who) returns flint.Player[]
+    if who == "" do
+        return everyone()
+    end
+    flint.Player[] one = []
+    if flint.is_online(who) do
+        one.push(flint.player(who))
+    end
+    return one
+end
+
+private function filled(string text, Signal s) returns string
+    string name = s.who if s.who != "" else "everyone"
+    string player = s.who if s.who != "" else "@a"
+    return text.replace("%player%", name).replace("%target%", player).replace("%x%", "{s.x}").replace("%y%", "{s.y}").replace("%z%", "{s.z}")
+end
+
+private function snbt(string text) returns string
+    return json.encode(text)
+end
+
+# Text with & colors as the JSON the game's commands read.
+function styled(string text) returns string
+    map<string, string> colors = {"0": "black", "1": "dark_blue", "2": "dark_green", "3": "dark_aqua", "4": "dark_red",
+        "5": "dark_purple", "6": "gold", "7": "gray", "8": "dark_gray", "9": "blue", "a": "green", "b": "aqua", "c": "red",
+        "d": "light_purple", "e": "yellow", "f": "white"}
+    map<string, string> styles = {"l": "bold", "o": "italic", "n": "underlined", "m": "strikethrough", "k": "obfuscated"}
+    string[] out = ["\"\""]
+    string color = "white"
+    string extra = ""
+    string piece = ""
+    int i = 0
+    while i <= text.length do
+        bool code = i + 1 < text.length and text[i] == '&'
+        if i == text.length or code do
+            if piece != "" do
+                out.push("{{text:" + snbt(piece) + ",color:\"" + color + "\"" + extra + "}}")
+                piece = ""
+            end
+            if i == text.length do
+                break
+            end
+            string c = string(text[i + 1])
+            if c == "&" do
+                piece = "&"
+            else if c in colors do
+                color = colors[c]
+                extra = ""
+            else if c in styles do
+                extra += "," + styles[c] + ":true"
+            else if c == "r" do
+                color = "white"
+                extra = ""
+            else do
+                piece = "&" + c
+            end
+            i += 2
+        else do
+            piece += string(text[i])
+            i += 1
+        end
+    end
+    return "[" + out.join(",") + "]"
+end
+
+private function namespaced(string id) returns string
+    return id if id.contains(":") else "minecraft:" + id
+end
+
+# Building ---------------------------------------------------------------------------------
+
+function mm_start() returns void
+    var scene = json.parse(source)
+    parts = []
+    wires = {}
+    by_id = {}
+    for p in json.items(scene["components"]) do
+        var pos = p["pos"]
+        var part = Part(json.as_string(p["id"]), json.as_string(p["type"]), json.as_string(p["name"]),
+            json.as_double(pos[0]), json.as_double(pos[1]), json.as_double(pos[2]), json.as_double(p["yaw"]), p["props"])
+        parts.push(part)
+        by_id[part.id] = part
+    end
+    for l in json.items(scene["links"]) do
+        var wire = Wire(json.as_string(l["from"]), json.as_string(l["event"]), json.as_string(l["to"]), json.as_string(l["action"]))
+        string key = wire.from + "." + wire.event
+        if not (key in wires) do
+            wires[key] = []
+        end
+        wires[key].push(wire)
+    end
+    var origin = scene["origin"]
+    origin_x = json.as_int(origin["x"])
+    origin_z = json.as_int(origin["z"])
+    origin_y = json.as_int(origin["y"])
+    quiet = not json.has(scene, "quiet") or json.as_bool(scene["quiet"])
+    var middle = flint.place(flint.overworld(), origin_x, 64, origin_z)
+    flint.block_at(middle)                       # loads the chunk
+    if json.as_string(origin["mode"]) == "ground" do
+        string kept = "mm_ground_{origin_x}_{origin_z}"
+        if not flint.is_saved(kept) do
+            flint.save_int(kept, flint.place_y(flint.surface(middle)))
+        end
+        origin_y = flint.load_int(kept)
+    end
+    keep_loaded(scene)
+    build(scene)
+    flint.after(1.5, "mm_ready")                 # when the entities of an earlier run are there
+end
+
+# Entities are only there where chunks are loaded: keep the scene's.
+private function keep_loaded(json.value scene) returns void
+    map<string, bool> chunks = {}
+    for p in parts do
+        int cx = floor((world_x(p)) / 16)
+        int cz = floor((world_z(p)) / 16)
+        chunks["{cx * 16} {cz * 16}"] = true
+    end
+    for corner in chunks do
+        flint.run("forceload add " + corner)
+    end
+end
+
+private function numbers(string text) returns int[]
+    int[] out = []
+    for n in text.split(" ") do
+        out.push(int(n))
+    end
+    return out
+end
+
+private function build(json.value scene) returns void
+    string where = "{stamp} {origin_x} {origin_y} {origin_z}"
+    if flint.load_text("mm_built") == where do
+        return
+    end
+    # What the scene had before goes first.
+    for i in 0..<flint.load_int("mm_box_parts") do
+        for box in flint.load_text("mm_boxes_{i}").split(";") do
+            if box != "" do
+                var b = numbers(box)
+                var world = flint.overworld()
+                flint.fill(flint.place(world, b[0], b[1], b[2]), flint.place(world, b[3], b[4], b[5]), "air")
+            end
+        end
+    end
+    string[] palette = []
+    for name in json.items(scene["palette"]) do
+        palette.push(json.as_string(name))
+    end
+    string kept = ""
+    int pieces = 0
+    for box in json.as_string(scene["boxes"]).split(";") do
+        if box == "" do
+            continue
+        end
+        var b = numbers(box)
+        try
+            flint.fill(spot(b[1], b[2], b[3]), spot(b[4], b[5], b[6]), palette[b[0]])
+        catch Error e
+            flint.warn("cannot place {palette[b[0]]}: {e.message}")
+        end
+        kept += "{b[1] + origin_x} {b[2] + origin_y} {b[3] + origin_z} {b[4] + origin_x} {b[5] + origin_y} {b[6] + origin_z};"
+        if kept.length > 30000 do
+            flint.save_text("mm_boxes_{pieces}", kept)
+            kept = ""
+            pieces += 1
+        end
+    end
+    flint.save_text("mm_boxes_{pieces}", kept)
+    flint.save_int("mm_box_parts", pieces + 1)
+    flint.save_text("mm_built", where)
+end
+
+function mm_ready() returns void
+    if quiet do
+        flint.run("gamerule send_command_feedback false")     # operators would see every command below
+    end
+    flint.run("kill @e[tag=mm]")
+    living = {}
+    mobs = {}
+    inside = {}
+    playing = true
+    for p in parts do
+        try
+            arrive(p)
+        catch Error e
+            flint.warn("{p.name} ({p.type}) cannot start: {e.message}")
+        end
+    end
+    flint.every(0.2, "mm_watch")
+    flint.log("Modmancer: the scene is ready at {origin_x} {origin_y} {origin_z}, {parts.length} components")
+end
+
+# A new entity with the scene's tag and more data. `flint.spawn` gives a handle to know it by.
+private function creature(Part p, string kind, string data) returns flint.Entity
+    var entity = flint.spawn(kind, place_of(p))
+    string nearest = "@e[type={namespaced(kind)},tag=!mm,sort=nearest,limit=1]"
+    flint.run("execute positioned {at(p)} run data merge entity {nearest} " + data)
+    flint.teleport(entity, world_x(p), world_y(p), world_z(p))
+    return entity
+end
+
+private function repeating(Part p, string key, string action) returns void
+    double seconds = p.number(key)
+    if seconds > 0.0 do
+        flint.every(seconds if seconds > 0.05 else 0.05, "mm_repeat", p.id + "|" + action)
+    end
+end
+
+function mm_repeat(string data) returns void
+    var cut = data.split("|")
+    if playing and not (cut[0] in stopped) and flint.player_count() > 0 do
+        act(cut[0], cut[1], here(by_id[cut[0]]))
+    end
+end
+
+private function here(Part p, string who = "") returns Signal
+    return Signal(who, origin_x + floor(p.x), origin_y + floor(p.y), origin_z + floor(p.z), 0)
+end
+
+# What a component does when the world starts.
+private function arrive(Part p) returns void
+    match p.type
+        case "villager" do
+            string trades = ""
+            for t in p.list("trades") do
+                if trades != "" do
+                    trades += ","
+                end
+                trades += "{{buy:{{id:" + snbt(namespaced(json.as_string(t["price"]))) + ",count:{json.as_int(t["priceCount"])}}}," +
+                    "sell:{{id:" + snbt(namespaced(json.as_string(t["item"]))) + ",count:{json.as_int(t["count"])}}},maxUses:9999}}"
+            end
+            string data = "{{Tags:[\"mm\",\"mm_{p.id}\"],PersistenceRequired:1b,Rotation:[{p.yaw:.1f}f,0f]"
+            if p.flag("still") do
+                data += ",NoAI:1b"
+            end
+            if p.flag("safe") do
+                data += ",Invulnerable:1b"
+            end
+            data += ",VillagerData:{{profession:" + snbt("minecraft:" + p.text("profession", "none")) + ",level:5,type:" + snbt("minecraft:" + p.text("biome", "plains")) + "}}"
+            data += ",Offers:{{Recipes:[" + trades + "]}}}}"
+            var v = creature(p, "villager", data)
+            if p.text("title") != "" do
+                flint.set_name(v, p.text("title"))
+            end
+            living[p.id] = v
+        case "mob" do
+            mobs[p.id] = []
+            if p.flag("onload") do
+                act(p.id, "spawn", here(p))
+            end
+            repeating(p, "every", "spawn")
+        case "item" do
+            if p.number("every") > 0.0 do
+                repeating(p, "every", "drop")
+            else if p.flag("onload") do
+                string kept = "mm_dropped_{p.id}_{stamp}"
+                if not flint.load_bool(kept) do
+                    flint.save_bool(kept, true)
+                    act(p.id, "drop", here(p))
+                end
+            end
+        case "chest" do
+            flint.set_block(place_of(p), "{p.text("block", "chest")}[facing={facing(p.yaw)}]")
+            act(p.id, "refill", here(p))
+            repeating(p, "every", "refill")
+        case "text" do
+            if p.flag("onload") do
+                act(p.id, "show", here(p))
+            end
+        case "button" do
+            string size = "width:{p.number("width", 1.0):.2f}f,height:{p.number("height", 1.0):.2f}f"
+            living[p.id] = creature(p, "interaction", "{{Tags:[\"mm\",\"mm_{p.id}\"],response:1b,{size}}}")
+        case "runner" do
+            string when_ = p.text("when", "load")
+            if when_ == "load" do
+                act(p.id, "run", here(p))
+            else if when_ == "every" do
+                repeating(p, "every", "run")
+            end
+        case "timer" do
+            if not p.flag("running") do
+                stopped[p.id] = true
+            end
+            repeating(p, "every", "ring")
+        case "particles" do
+            repeating(p, "every", "burst")
+        case "sound" do
+            repeating(p, "every", "play")
+        case "sky" do
+            if p.flag("onload") do
+                act(p.id, "apply", here(p))
+            end
+        case "door" do
+            act(p.id, "close", here(p))
+        case "counter" do
+            counts[p.id] = 0
+        else do
+            pass_()
+    end
+end
+
+private function pass_() returns void
+end
+
+private function facing(double yaw) returns string
+    int quarter = int((yaw % 360 + 360 + 45) / 90) % 4
+    return ["south", "west", "north", "east"][quarter]
+end
+
+# Signals ----------------------------------------------------------------------------------
+
+private function fire(Part p, string event, Signal s) returns void
+    string key = p.id + "." + event
+    if not (key in wires) do
+        return
+    end
+    if s.depth > 40 do
+        flint.warn("{p.name}: these wires go round in a circle, so the signal stops here")
+        return
+    end
+    for w in wires[key] do
+        try
+            if w.to == "" do
+                scripts(w.action, people(s.who), s.who, s.x, s.y, s.z)
+            else do
+                act(w.to, w.action, Signal(s.who, s.x, s.y, s.z, s.depth + 1))
+            end
+        catch Error e
+            flint.warn("{p.name}, {event}: {e.message}")
+        end
+    end
+end
+
+# For scripts: `flint.after(0.05, "mm_signal", "c3.play|Alex")` tells component c3 to play.
+function mm_signal(string data) returns void
+    var cut = data.split("|")
+    var target = cut[0].split(".")
+    if target.length == 2 and target[0] in by_id do
+        act(target[0], target[1], here(by_id[target[0]], cut[1] if cut.length > 1 else ""))
+    else do
+        flint.warn("there is no component for the signal {data}")
+    end
+end
+
+private function box_fill(Part p, string block) returns void
+    int w = p.whole("width", 1)
+    int h = p.whole("height", 2)
+    int d = p.whole("depth", 1)
+    int x = floor(p.x - double(w) / 2 + 0.01)
+    int y = floor(p.y)
+    int z = floor(p.z - double(d) / 2 + 0.01)
+    flint.fill(spot(x, y, z), spot(x + w - 1, y + h - 1, z + d - 1), block)
+end
+
+private function act(string id, string action, Signal s) returns void
+    if not (id in by_id) do
+        return
+    end
+    var p = by_id[id]
+    match p.type
+        case "mob" do
+            if action == "clear" do
+                for m in mobs[id] do
+                    flint.remove(m)
+                end
+                mobs[id] = []
+                return
+            end
+            for i in 0..<p.whole("count", 1) do
+                if mobs[id].length >= p.whole("limit", 8) do
+                    break
+                end
+                int r = p.whole("radius", 0)
+                var place = flint.offset(place_of(p), flint.random_int(-r, r), 0, flint.random_int(-r, r))
+                var m = flint.spawn(p.text("mob", "zombie"), place)
+                flint.run("execute positioned {flint.x(m):.3f} {flint.y(m):.3f} {flint.z(m):.3f} run data merge entity @e[type={flint.kind(m)},tag=!mm,sort=nearest,limit=1] {{Tags:[\"mm\",\"mm_{id}\"],PersistenceRequired:1b}}")
+                if p.text("title") != "" do
+                    flint.set_name(m, p.text("title"))
+                end
+                if p.flag("glow") do
+                    flint.set_glowing(m, true)
+                end
+                if p.number("health") > 0.0 do
+                    flint.run("attribute @e[tag=mm_{id},sort=nearest,limit=1,x={flint.x(m):.2f},y={flint.y(m):.2f},z={flint.z(m):.2f}] minecraft:max_health base set {p.number("health"):.1f}")
+                    flint.set_health(m, p.number("health"))
+                end
+                mobs[id].push(m)
+            end
+            fire(p, "spawned", s)
+        case "item" do
+            flint.drop(place_of(p), flint.stack(p.text("item", "diamond"), p.whole("count", 1)))
+        case "chest" do
+            int slot = 0
+            for i in p.list("items") do
+                flint.run("item replace block {s_at(p)} container.{slot} with {namespaced(json.as_string(i["item"]))} {json.as_int(i["count"])}")
+                slot += 1
+            end
+        case "text" do
+            flint.run("kill @e[type=minecraft:text_display,tag=mm_{id}]")
+            if action != "hide" do
+                double size = p.number("size", 1.0)
+                string data = "{{Tags:[\"mm\",\"mm_{id}\"],billboard:" + snbt("center" if p.flag("turns") else "fixed") +
+                    ",Rotation:[{p.yaw:.1f}f,0f],text:" + styled(p.text("text", "Hello")) + ",shadow:" + ("1b" if p.flag("shadow") else "0b") +
+                    ",background:" + ("1073741824" if p.flag("background") else "0") +
+                    ",transformation:{{translation:[0f,0f,0f],scale:[{size:.2f}f,{size:.2f}f,{size:.2f}f],left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f]}}}}"
+                flint.run("summon minecraft:text_display {at(p)} " + data)
+            end
+        case "message" do
+            string text = filled(p.text("text"), s)
+            for who in people(s.who) do
+                match p.text("style", "title")
+                    case "chat" do
+                        flint.tell(who, text)
+                    case "actionbar" do
+                        flint.actionbar(who, text)
+                    else do
+                        flint.title(who, text, filled(p.text("subtitle"), s), p.number("seconds", 3.0))
+                end
+            end
+        case "bossbar" do
+            for who in people(s.who) do
+                if action == "hide" do
+                    flint.remove_bossbar(who, "mm_" + id)
+                else do
+                    flint.bossbar(who, "mm_" + id, filled(p.text("text"), s), p.number("filled", 100.0) / 100, p.text("color", "purple"))
+                end
+            end
+        case "gift" do
+            for who in people(s.who) do
+                string kept = "mm_gift_{id}_{flint.uuid(who)}"
+                if p.flag("once") and flint.load_bool(kept) do
+                    continue
+                end
+                flint.save_bool(kept, true)
+                for i in p.list("items") do
+                    flint.give(who, json.as_string(i["item"]), json.as_int(i["count"]))
+                end
+                fire(p, "given", about(s, who))
+            end
+        case "shop" do
+            for who in people(s.who) do
+                open_shop(p, who)
+            end
+        case "runner" do
+            scripts(p.text("script"), people(s.who), s.who, s.x, s.y, s.z)
+        case "timer" do
+            if action == "start" do
+                if id in stopped do
+                    stopped.remove(id)
+                end
+            else if action == "stop" do
+                stopped[id] = true
+            else do
+                fire(p, "ring", s)
+            end
+        case "delay" do
+            flint.after(p.number("seconds", 2.0), "mm_delayed", "{id}|{s.who}|{s.x}|{s.y}|{s.z}")
+        case "chance" do
+            fire(p, "yes" if flint.chance(p.number("percent", 50.0) / 100) else "no", s)
+        case "counter" do
+            count(p, action, s)
+        case "teleporter" do
+            string target = p.text("target")
+            for who in people(s.who) do
+                if target in by_id do
+                    var t = by_id[target]
+                    flint.teleport(who, world_x(t), world_y(t), world_z(t))
+                    inside["{target}|{flint.name(who)}"] = true      # not straight back
+                    fire(p, "sent", about(s, who))
+                end
+            end
+        case "spawnpoint" do
+            for who in people(s.who) do
+                flint.teleport(who, world_x(p), world_y(p), world_z(p))
+            end
+        case "checkpoint" do
+            for who in people(s.who) do
+                flint.run("spawnpoint {flint.name(who)} {s_at(p)}")
+                flint.actionbar(who, p.text("text", "&aCheckpoint"))
+                fire(p, "reached", about(s, who))
+            end
+        case "launcher" do
+            for who in people(s.who) do
+                double turn = p.yaw * 3.14159265 / 180
+                double ahead = p.number("forward", 0.0)
+                flint.launch(who, 0.0 - sine(turn) * ahead, p.number("up", 1.2), sine(turn + 1.57079633) * ahead)
+                fire(p, "launched", about(s, who))
+            end
+        case "particles" do
+            flint.particles(place_of(p), p.text("particle", "flame"), p.whole("count", 10), p.number("spread", 0.3))
+        case "sound" do
+            string name = namespaced(p.text("sound", "block.note_block.pling"))
+            if name.starts_with("minecraft:") do
+                flint.sound(place_of(p), name, p.number("volume", 1.0), p.number("pitch", 1.0))
+            else do                            # the mod's own: only players' games know it
+                flint.run("playsound {name} block @a {at(p)} {p.number("volume", 1.0):.2f} {p.number("pitch", 1.0):.2f}")
+            end
+        case "effect" do
+            for who in people(s.who) do
+                flint.effect(who, p.text("effect", "speed"), p.number("seconds", 10.0), p.whole("level", 1))
+            end
+        case "vitals" do
+            for who in people(s.who) do
+                match p.text("mode", "heal")
+                    case "damage" do
+                        flint.damage(who, p.number("amount", 4.0))
+                    case "burn" do
+                        flint.burn(who, p.number("amount", 4.0))
+                    case "kill" do
+                        flint.kill(who)
+                    else do
+                        flint.heal(who)
+                end
+            end
+        case "door" do
+            bool open = action == "open" or (action == "toggle" and not (id in switched))
+            if open do
+                switched[id] = true
+                box_fill(p, p.text("open", "air"))
+                fire(p, "opened", s)
+            else do
+                if id in switched do
+                    switched.remove(id)
+                    fire(p, "closed", s)
+                end
+                box_fill(p, p.text("closed", "iron_bars"))
+            end
+        case "blast" do
+            if p.text("kind", "explosion") == "lightning" do
+                flint.lightning(place_of(p))
+            else do
+                flint.explode(place_of(p), p.number("power", 3.0), p.flag("breaks"))
+            end
+        case "sky" do
+            if p.text("time", "keep") != "keep" do
+                flint.set_time(flint.overworld(), p.text("time"))
+            end
+            if p.text("weather", "keep") != "keep" do
+                flint.set_weather(flint.overworld(), p.text("weather"))
+            end
+        case "command" do
+            flint.run(filled(p.text("command"), s))
+        else do
+            flint.warn("{p.name}: nothing to do for {action}")
+    end
+end
+
+private function s_at(Part p) returns string
+    return "{origin_x + floor(p.x)} {origin_y + floor(p.y)} {origin_z + floor(p.z)}"
+end
+
+private function about(Signal s, flint.Player who) returns Signal
+    return Signal(flint.name(who), s.x, s.y, s.z, s.depth)
+end
+
+private function sine(double angle) returns double
+    double x = angle
+    while x > 3.14159265 do
+        x -= 6.28318531
+    end
+    while x < -3.14159265 do
+        x += 6.28318531
+    end
+    double x2 = x * x
+    return x * (1 - x2 / 6 * (1 - x2 / 20 * (1 - x2 / 42 * (1 - x2 / 72 * (1 - x2 / 110)))))
+end
+
+private function count(Part p, string action, Signal s) returns void
+    int value = 0 if action == "reset" else (counts[p.id] if p.id in counts else 0) + p.whole("step", 1)
+    counts[p.id] = value
+    int goal = p.whole("goal", 10)
+    if p.flag("bar") do
+        for who in everyone() do
+            flint.bossbar(who, "mm_" + p.id, "{p.text("title", p.name)} {value}/{goal}", double(value) / double(goal if goal > 0 else 1), "yellow")
+        end
+    end
+    fire(p, "changed", s)
+    if value >= goal and action != "reset" do
+        counts[p.id] = 0
+        fire(p, "reached", s)
+    end
+end
+
+function mm_delayed(string data) returns void
+    var cut = data.split("|")
+    if cut[0] in by_id do
+        fire(by_id[cut[0]], "done", Signal(cut[1], int(cut[2]), int(cut[3]), int(cut[4]), 0))
+    end
+end
+
+# Shops ------------------------------------------------------------------------------------
+
+private function open_shop(Part p, flint.Player who) returns void
+    var offers = p.list("offers")
+    int rows = (offers.length + 8) // 9
+    var menu = flint.menu(p.text("title", "Shop"), 1 if rows < 1 else 6 if rows > 6 else rows)
+    int slot = 0
+    for o in offers do
+        if slot >= 54 do
+            break
+        end
+        var stack = flint.stack(json.as_string(o["item"]), json.as_int(o["count"]))
+        flint.set_lore(stack, "&7Price: &e{json.as_int(o["priceCount"])} {flint.pretty(json.as_string(o["price"]))}")
+        flint.button(menu, slot, stack, "mm_buy", "{p.id}|{slot}")
+        slot += 1
+    end
+    flint.open(who, menu)
+end
+
+function mm_buy(flint.Player player, string data) returns void
+    var cut = data.split("|")
+    var p = by_id[cut[0]]
+    var o = p.list("offers")[int(cut[1])]
+    if flint.take(player, json.as_string(o["price"]), json.as_int(o["priceCount"])) do
+        flint.give(player, json.as_string(o["item"]), json.as_int(o["count"]))
+        flint.play_sound(player, "entity.experience_orb.pickup")
+        fire(p, "bought", here(p, flint.name(player)))
+    else do
+        flint.play_sound(player, "entity.villager.no")
+        flint.actionbar(player, "&cYou need {json.as_int(o["priceCount"])} {flint.pretty(json.as_string(o["price"]))}")
+    end
+end
+
+# What players do --------------------------------------------------------------------------
+
+function mm_watch() returns void
+    if not playing do
+        return
+    end
+    var all = everyone()
+    for p in parts do
+        string way = ""
+        double reach = 0.0
+        match p.type
+            case "zone" do
+                way = "zone"
+            case "effect" do
+                reach = p.number("radius")
+            case "vitals" do
+                reach = p.number("radius")
+            case "teleporter" do
+                reach = 0.9 if p.flag("step") else 0.0
+            case "launcher" do
+                reach = 0.9 if p.flag("step") else 0.0
+            case "checkpoint" do
+                reach = p.number("radius", 1.5)
+            else do
+                reach = 0.0
+        end
+        if way == "" and reach <= 0.0 do
+            continue
+        end
+        for who in all do
+            string key = "{p.id}|{flint.name(who)}"
+            bool now = within(who, p) if way == "zone" else near(who, p, reach)
+            bool before = key in inside
+            if now and not before do
+                inside[key] = true
+                entered(p, who)
+            else if before and not now do
+                inside.remove(key)
+                if way == "zone" do
+                    fire(p, "leave", here(p, flint.name(who)))
+                end
+            else if now and way == "zone" and flint.ready(who, "mm_" + p.id, p.number("every", 1.0)) do
+                fire(p, "stay", here(p, flint.name(who)))
+            else if now and (p.type == "effect" or p.type == "vitals") and flint.ready(who, "mm_" + p.id, 1.0) do
+                entered(p, who)
+            end
+        end
+    end
+end
+
+private function entered(Part p, flint.Player who) returns void
+    var s = here(p, flint.name(who))
+    match p.type
+        case "zone" do
+            fire(p, "enter", s)
+        case "teleporter" do
+            act(p.id, "send", s)
+        case "launcher" do
+            act(p.id, "launch", s)
+        case "checkpoint" do
+            act(p.id, "reach", s)
+        else do
+            act(p.id, "apply", s)
+    end
+end
+
+function mm_join(flint.Player player) returns void
+    flint.after(0.5 if playing else 3.0, "mm_joined", flint.name(player))
+end
+
+function mm_joined(string name) returns void
+    if not flint.is_online(name) do
+        return
+    end
+    var player = flint.player(name)
+    string kept = "mm_known_{flint.uuid(player)}"
+    bool first = not flint.load_bool(kept)
+    flint.save_bool(kept, true)
+    for p in parts do
+        var s = here(p, name)
+        if p.type == "spawnpoint" and (first or p.flag("always")) do
+            act(p.id, "send", s)
+        else if p.type == "runner" and p.text("when") == "join" do
+            act(p.id, "run", s)
+        else if p.type == "players" do
+            fire(p, "join", s)
+            if first do
+                fire(p, "first", s)
+            end
+        end
+    end
+end
+
+function mm_leave(flint.Player player) returns void
+    string end_ = "|" + flint.name(player)
+    string[] gone = []
+    for key in inside do
+        if key.ends_with(end_) do
+            gone.push(key)
+        end
+    end
+    for key in gone do
+        inside.remove(key)
+    end
+end
+
+function mm_use_entity(flint.Player player, flint.Entity entity) returns bool
+    for id, e in living do
+        if flint.same(e, entity) do
+            var p = by_id[id]
+            if p.type == "villager" and p.text("lines") != "" do
+                flint.tell(player, "&e{p.text("title", "Villager")}&r: {flint.pick(p.text("lines"))}")
+            end
+            fire(p, "click", here(p, flint.name(player)))
+            return p.type != "villager" or p.list("trades").length > 0
+        end
+    end
+    return true
+end
+
+private function sensor(string event, flint.Player player, flint.Place place) returns bool
+    bool allowed = true
+    for p in parts do
+        if p.type == "sensor" and flint.place_x(place) == origin_x + floor(p.x) and flint.place_y(place) == origin_y + floor(p.y) and flint.place_z(place) == origin_z + floor(p.z) do
+            fire(p, event, here(p, flint.name(player)))
+            if p.flag("protect") and event == "broken" do
+                allowed = false
+            end
+        end
+    end
+    return allowed
+end
+
+function mm_use_block(flint.Player player, flint.Place place, string block) returns bool
+    return sensor("used", player, place)
+end
+
+function mm_break_block(flint.Player player, flint.Place place, string block) returns bool
+    return sensor("broken", player, place)
+end
+
+function mm_death(flint.Entity entity, string cause) returns void
+    for id, group in mobs do
+        for i in 0..<group.length do
+            if flint.same(group[i], entity) do
+                group.remove_at(i)
+                var p = by_id[id]
+                fire(p, "death", here(p))
+                if group.length == 0 do
+                    fire(p, "cleared", here(p))
+                end
+                return
+            end
+        end
+    end
+end

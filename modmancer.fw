@@ -1,0 +1,792 @@
+# Modmancer: a world editor for Minecraft mods made with Flint.
+#
+# This module is the host. It serves the editor (web/), keeps the project's files, turns the scene
+# into Flywheel (lib/scene.fw), reads Minecraft's models and pictures (lib/mc.fw), and runs Flint.
+# The editor runs in a desktop window (`modmancer`) or a browser (`modmancer serve`).
+import crypto
+import desktop
+import encoding
+import fs
+import html.*
+import json
+import net
+import os
+import regex
+import time
+import thread
+import web
+import .lib.mc
+import .lib.project
+import .lib.scene
+
+const string VERSION = "alpha-1"
+const int DEFAULT_PORT = 4757
+const string MINECRAFT = "26.4.1"
+
+class Host
+    string root = ""
+    string home = ""
+    string token = ""
+    string compiler = ""
+    string flint = ""
+    string scratch = ""
+    string address = "127.0.0.1"
+    int port = DEFAULT_PORT
+end
+
+class Job
+    int id
+    int pid
+    string log
+    double started
+end
+
+private Host host = Host()
+private map<int, Job> jobs = {}
+private int next_job = 0
+private var guard = thread.mutex()
+
+function warn(string text) returns void
+    fs.append("/dev/stderr" if fs.exists("/dev/stderr") else fs.join(host.scratch, "host.log"), text + "\n")
+end
+
+# Tools ------------------------------------------------------------------------------------
+
+private function makes_jars(string compiler) returns bool
+    try
+        return os.run([compiler, "--help"]).stdout.contains("--native")
+    catch ProcessError e
+        return false
+    end
+end
+
+# A Flywheel that can make jars: FLYWHEEL_COMPILER, the one running this, PATH, or a build of a
+# checkout beside this one.
+private function find_compiler() returns string
+    string[] candidates = []
+    if os.env("FLYWHEEL_COMPILER") != "" do
+        candidates.push(os.env("FLYWHEEL_COMPILER"))
+    end
+    var link = "/proc/{os.pid()}/exe"
+    if fs.exists(link) do
+        var own = os.run(["readlink", link]).stdout.trim()
+        if fs.basename(own) in ["flywheel", "fw"] do
+            candidates.push(own)
+        end
+    end
+    candidates.push("flywheel")
+    var checkout = fs.join(fs.dirname(host.home), "flywheel")
+    if fs.is_dir(checkout) do
+        for name in fs.list(checkout) do
+            if name.starts_with("build") and fs.exists(fs.join(checkout, name, "flywheel")) do
+                candidates.push(fs.join(checkout, name, "flywheel"))
+            end
+        end
+    end
+    for c in candidates do
+        if makes_jars(c) do
+            return c
+        end
+    end
+    return candidates[0]
+end
+
+# Where Flint is: MODMANCER_FLINT, a checkout beside this one, or what `pulley pull` installed.
+private function find_flint() returns string
+    string[] places = [os.env("MODMANCER_FLINT"), fs.join(fs.dirname(host.home), "flint")]
+    var data = os.env("XDG_DATA_HOME")
+    if data == "" do
+        data = fs.join(os.env("HOME"), ".local/share")
+    end
+    places.push(fs.join(data, "pulley/installs/flint/.flywheel-modules/flint"))
+    places.push(fs.join(host.root, ".flywheel-modules/flint"))
+    for p in places do
+        if p != "" and fs.exists(fs.join(p, "command.fw")) do
+            return p
+        end
+    end
+    return ""
+end
+
+private function find_home() returns string
+    string[] places = [os.env("MODMANCER_HOME"), __dir__]
+    for p in places do
+        if p != "" and fs.exists(fs.join(p, "web/index.html")) do
+            return p
+        end
+    end
+    throw FileError("cannot find Modmancer's files (web/index.html); set MODMANCER_HOME to its directory")
+end
+
+private function config_file() returns string
+    var base = os.env("XDG_CONFIG_HOME")
+    if base == "" do
+        base = os.env("APPDATA")
+    end
+    if base == "" do
+        base = fs.join(os.env("HOME"), ".config")
+    end
+    return fs.join(base, "modmancer", "settings.json")
+end
+
+# Answers ----------------------------------------------------------------------------------
+
+private function text_of(json.value body, string key, string fallback = "") returns string
+    return json.as_string(body[key]) if json.has(body, key) and json.kind(body[key]) == "string" else fallback
+end
+
+private function int_of(json.value body, string key, int fallback = 0) returns int
+    return json.as_int(body[key]) if json.has(body, key) and json.kind(body[key]) == "number" else fallback
+end
+
+private function reply(string body, int status = 200) returns web.response
+    var r = web.json(body, status)
+    r.headers["cache-control"] = "no-store"
+    return r
+end
+
+private function fine() returns web.response
+    return reply("{{\"ok\":true}}")
+end
+
+private function failure(string message, int status = 400) returns web.response
+    return reply(json.encode({"error": message}), status)
+end
+
+# A path of the project; never one outside it.
+private function inside(string path) returns string
+    if host.root == "" do
+        throw ValueError("no project is open")
+    end
+    var full = fs.normalize(fs.join(host.root, path))
+    if path.starts_with("/") or path.contains("\\") or not full.starts_with(host.root + "/") do
+        throw ValueError("{path} is not in the project")
+    end
+    return full
+end
+
+private function write_file(string path, string text) returns void
+    var full = inside(path)
+    fs.mkdir(fs.dirname(full))
+    if not fs.exists(full) or fs.read(full) != text do       # Flint restarts the game when files change
+        fs.write(full, text)
+    end
+end
+
+# The project --------------------------------------------------------------------------------
+
+private function settings() returns json.value
+    if fs.exists(config_file()) do
+        try
+            return json.load(config_file())
+        catch Error e
+            warn("settings.json cannot be read: {e.message}")
+        end
+    end
+    return json.parse("{{}}")
+end
+
+private function recent() returns string[]
+    string[] out = []
+    var kept = settings()
+    if json.has(kept, "recent") do
+        for p in json.items(kept["recent"]) do
+            if fs.exists(fs.join(json.as_string(p), "jar.cw")) do
+                out.push(json.as_string(p))
+            end
+        end
+    end
+    return out
+end
+
+private function save_settings(map<string, json.value> changes) returns void
+    guard.lock()
+    defer guard.unlock()
+    map<string, json.value> all = {}
+    var old = settings()
+    for key in json.keys(old) do
+        all[key] = json.get(old, key)
+    end
+    for key, value in changes do
+        all[key] = value
+    end
+    fs.mkdir(fs.dirname(config_file()))
+    fs.write(config_file(), json.encode(all, 2))
+end
+
+private function open_project(string path) returns void
+    var root = fs.normalize(fs.absolute(path))
+    while root.length > 1 and root.ends_with("/") do
+        root = root.slice(0, root.length - 1)
+    end
+    if not fs.exists(fs.join(root, "jar.cw")) do
+        throw FileError("{path} is not a Flint project: it has no jar.cw")
+    end
+    if project.id(root) == "" do
+        throw ValueError("jar.cw has no id; add `> id = mymod` to its Jar section")
+    end
+    host.root = root
+    string[] list = [root]
+    for p in recent() do
+        if p != root and list.length < 8 do
+            list.push(p)
+        end
+    end
+    save_settings({"recent": json.parse(json.encode(list))})
+end
+
+# Starts a mod with `flint new`, so that it is an ordinary Flint project.
+private function new_project(string name, string directory) returns void
+    var id = regex.replace("[^a-z0-9_]+", name.lower().trim(), "_")
+    if not regex.matches("[a-z][a-z0-9_]{{1,63}}", id) do
+        throw ValueError("start the name with a letter, and use 2 or more letters or digits")
+    end
+    if host.flint == "" do
+        throw ValueError("Flint is not installed: `pulley pull polymorphia.flint`")
+    end
+    var parent = directory if directory != "" else fs.cwd()
+    if parent.starts_with("~") do
+        parent = os.env("HOME") + parent.slice(1)
+    end
+    fs.mkdir(parent)
+    var p = os.process([host.compiler, fs.join(host.flint, "command.fw"), "--", "new", id])
+    p.cwd = parent
+    p.env["FLYWHEEL_COMPILER"] = host.compiler
+    var r = p.run()
+    if r.status != 0 do
+        throw ValueError((r.stderr + r.stdout).trim())
+    end
+    open_project(fs.join(parent, id))
+    project.change(host.root, "Jar", "name", name.trim())
+    var tests = fs.join(host.root, "tests.fw")
+    if fs.exists(tests) do                    # so that the tests see the scene, and what is made for it
+        fs.write(tests, fs.read(tests).replace("import flint\n", "import flint\nimport .modmancer_scene\n"))
+    end
+end
+
+# Makes a Flint project start through the scene. The author's main file stays as it is.
+private function adopt() returns void
+    var named = project.setting(host.root, "Flint", "main")
+    if named != project.SCENE do
+        var main = project.main_file(host.root)
+        fs.mkdir(inside("modmancer"))
+        write_file("modmancer/project.json", json.encode({"main": main}, 2) + "\n")
+        project.change(host.root, "Flint", "main", project.SCENE)
+    end
+    write_file("modmancer/stage.fw", fs.read(fs.join(host.home, "template/modmancer/stage.fw")))
+end
+
+private function save_scene(json.value data) returns web.response
+    adopt()
+    write_file("modmancer/scene.json", json.stringify(data))
+    return regenerate(data)
+end
+
+private function regenerate(json.value data) returns web.response
+    var made = scene.generate(host.root, data)
+    write_file("modmancer/content.fw", made.content)
+    write_file(project.SCENE, made.code)
+    return reply("{{\"ok\":true,\"problems\":" + json.encode(made.problems) + "}}")
+end
+
+private function details() returns string
+    map<string, string> about = {}
+    for s in project.sections(fs.join(host.root, "jar.cw")) do
+        for key, value in s.values do
+            about[s.name + "." + key] = value
+        end
+    end
+    var saved = fs.join(host.root, "modmancer/scene.json")
+    string[] scripts = []
+    if fs.is_dir(fs.join(host.root, "modmancer/scripts")) do
+        for name in fs.list(fs.join(host.root, "modmancer/scripts")) do
+            if name.ends_with(".json") do
+                scripts.push(json.encode(fs.stem(name)) + ":" + fs.read(fs.join(host.root, "modmancer/scripts", name)))
+            end
+        end
+    end
+    return "{{\"root\":" + json.encode(host.root) + ",\"id\":" + json.encode(project.id(host.root)) + ",\"about\":" + json.encode(about) +
+        ",\"main\":" + json.encode(project.main_file(host.root)) + ",\"scene\":" + (fs.read(saved) if fs.exists(saved) else "null") +
+        ",\"scripts\":{{" + scripts.join(",") + "}}," + listing() + "}}"
+end
+
+private function listing() returns string
+    return "\"files\":" + json.encode(project.files(host.root)) + ",\"functions\":" + json.encode(project.functions(host.root)) +
+        ",\"ownItems\":" + json.encode(project.declared(host.root, "item|food_item|tool")) +
+        ",\"ownBlocks\":" + json.encode(project.declared(host.root, "block"))
+end
+
+private function script_name(string name) returns string
+    if not regex.matches("[a-z][a-z0-9_]*", name) do
+        throw ValueError("a script's name has a-z, 0-9, and _, and starts with a letter")
+    end
+    return name
+end
+
+# assets/sounds.json tells the game about the sound files of the mod.
+private function write_sounds() returns void
+    var directory = inside("assets/sounds")
+    string[] entries = []
+    if fs.is_dir(directory) do
+        for file in fs.walk(directory) do
+            if file.ends_with(".ogg") do
+                var name = file.slice(0, file.length - 4)
+                entries.push(json.encode(name.replace("/", ".")) + ": {{\"sounds\": [" + json.encode(project.id(host.root) + ":" + name) + "]}}")
+            end
+        end
+    end
+    write_file("assets/sounds.json", "{{\n  " + entries.join(",\n  ") + "\n}}\n")
+end
+
+private function add_sound(string name, string data, string kind) returns void
+    if not regex.matches("[a-z0-9_]+", name) do
+        throw ValueError("a sound's name has a-z, 0-9, and _")
+    end
+    var target = "assets/sounds/{name}.ogg"
+    if kind == "ogg" do
+        write_file(target, data)
+    else do
+        # The game plays only Ogg Vorbis.
+        var from = fs.join(host.scratch, "sound-in")
+        var to = fs.join(host.scratch, "sound-out.ogg")
+        fs.write(from, data)
+        try
+            var r = os.run(["ffmpeg", "-y", "-loglevel", "error", "-i", from, "-vn", "-ac", "1", "-c:a", "libvorbis", to])
+            if r.status != 0 do
+                throw ValueError("ffmpeg cannot read this sound: " + r.stderr.trim())
+            end
+        catch ProcessError e
+            throw ValueError("Minecraft needs .ogg files; install ffmpeg and Modmancer converts others for you")
+        end
+        write_file(target, fs.read(to))
+    end
+    write_sounds()
+end
+
+# Running -----------------------------------------------------------------------------------
+
+private function start(string mode) returns web.response
+    if not (mode in ["client", "test", "check", "build", "server"]) do
+        return failure("unknown way to run: {mode}")
+    end
+    if host.flint == "" do
+        return failure("Flint is not installed: `pulley pull polymorphia.flint`")
+    end
+    # `flint test` starts tests.fw instead of the scene. Items made here must exist there too, or
+    # the game stops at their models and drops.
+    var tests = fs.join(host.root, "tests.fw")
+    if mode == "test" and fs.exists(tests) and not regex.contains("import\\s+\\.modmancer_scene", fs.read(tests)) do
+        return failure("tests.fw does not start the scene; add the line `import .modmancer_scene` to it")
+    end
+    guard.lock()
+    next_job += 1
+    int id = next_job
+    guard.unlock()
+    string[] command = [host.compiler, fs.join(host.flint, "command.fw"), "--", mode]
+    if fs.exists("/usr/bin/setsid") do
+        command.insert(0, "setsid")
+    end
+    var p = os.process(command)
+    p.cwd = host.root
+    p.env["FLYWHEEL_COMPILER"] = host.compiler
+    p.env["NO_COLOR"] = "1"
+    var log = fs.join(host.scratch, "job-{id}.log")
+    fs.write(log, "")
+    var job = Job(id, p.start(log), log, time.now())
+    guard.lock()
+    jobs[id] = job
+    guard.unlock()
+    return reply("{{\"id\":{id}}}")
+end
+
+private function poll(int id, int offset) returns web.response
+    if not (id in jobs) do
+        return failure("no such run", 404)
+    end
+    var job = jobs[id]
+    bool alive = os.alive(job.pid)
+    var text = fs.read(job.log)
+    var game = fs.join(host.root, ".flint/client.log")
+    var fresh = text.slice(offset) if offset < text.length else ""
+    int status = 0 if alive else os.wait(job.pid)
+    return reply("{{\"text\":" + json.encode(fresh) + ",\"offset\":{text.length},\"alive\":{alive},\"status\":{status}," +
+        "\"game\":" + json.encode(tail(game) if alive else "") + "}}")
+end
+
+private function tail(string path) returns string
+    if not fs.exists(path) do
+        return ""
+    end
+    var text = fs.read(path)
+    return text.slice(text.length - 6000) if text.length > 6000 else text
+end
+
+private function stop(int id) returns void
+    if id in jobs and os.alive(jobs[id].pid) do
+        os.kill(jobs[id].pid)
+        time.sleep(0.4)
+        if os.alive(jobs[id].pid) do
+            os.kill(jobs[id].pid, 9)
+        end
+    end
+end
+
+function stop_all() returns void
+    for id in jobs do
+        stop(id)
+    end
+    if host.scratch != "" and fs.exists(host.scratch) do
+        fs.remove_all(host.scratch)
+    end
+end
+
+# Requests ----------------------------------------------------------------------------------
+
+private function info() returns string
+    if host.root != "" and not fs.exists(fs.join(host.root, "jar.cw")) do      # deleted or moved meanwhile
+        host.root = ""
+    end
+    var version = MINECRAFT if host.root == "" else project.setting(host.root, "Flint", "minecraft", MINECRAFT)
+    return "{{\"version\":" + json.encode(VERSION) + ",\"settings\":" + json.stringify(settings()) + ",\"recent\":" + json.encode(recent()) +
+        ",\"minecraft\":" + json.encode(version) + ",\"assets\":{mc.ready(version)},\"flint\":" + json.encode(host.flint) +
+        ",\"compiler\":" + json.encode(host.compiler) + ",\"makesJars\":{makes_jars(host.compiler)},\"cwd\":" + json.encode(fs.cwd()) +
+        ",\"project\":" + (details() if host.root != "" else "null") + "}}"
+end
+
+private function handle(string method, json.value body) returns web.response
+    var path = text_of(body, "path")
+    match method
+        case "info" do
+            return reply(info())
+        case "settings" do
+            save_settings({text_of(body, "key"): body["value"]})
+        case "project/open" do
+            open_project(path)
+            return reply(info())
+        case "project/new" do
+            new_project(text_of(body, "name"), text_of(body, "directory"))
+            return reply(info())
+        case "project/listing" do
+            return reply("{{" + listing() + "}}")
+        case "project/about" do
+            project.change(host.root, text_of(body, "section"), text_of(body, "key"), text_of(body, "value"))
+        case "scene/save" do
+            return save_scene(body["scene"])
+        case "script/save" do
+            var name = script_name(text_of(body, "name"))
+            # As text: blocks nest one level for each block of a stack, deeper than json.parse goes.
+            write_file("modmancer/scripts/{name}.json", text_of(body, "blocks"))
+            write_file("scripts/{name}.fw", text_of(body, "code"))
+        case "script/delete" do
+            var name = script_name(text_of(body, "name"))
+            for file in ["modmancer/scripts/{name}.json", "scripts/{name}.fw"] do
+                if fs.exists(inside(file)) do
+                    fs.remove(inside(file))
+                end
+            end
+        case "file/read" do
+            return reply("{{\"text\":" + json.encode(fs.read(inside(path))) + "}}")
+        case "file/write" do
+            write_file(path, text_of(body, "text"))
+        case "file/upload" do
+            write_file(path, encoding.base64_decode(text_of(body, "data")))
+        case "file/delete" do
+            fs.remove(inside(path))
+            if path.starts_with("assets/sounds/") do
+                write_sounds()
+            end
+        case "file/rename" do
+            if fs.exists(inside(text_of(body, "to"))) do
+                return failure("{text_of(body, "to")} exists already")
+            end
+            fs.mkdir(fs.dirname(inside(text_of(body, "to"))))
+            fs.move(inside(path), inside(text_of(body, "to")))
+        case "sound/add" do
+            add_sound(text_of(body, "name"), encoding.base64_decode(text_of(body, "data")), text_of(body, "kind"))
+        case "api" do
+            var own = fs.join(host.flint, "docs/api.md")
+            return reply("{{\"text\":" + json.encode(fs.read(own if host.flint != "" and fs.exists(own) else fs.join(host.home, "lib/api.md"))) + "}}")
+        case "run/start" do
+            return start(text_of(body, "mode"))
+        case "run/poll" do
+            return poll(int_of(body, "id"), int_of(body, "offset"))
+        case "run/stop" do
+            stop(int_of(body, "id"))
+        else do
+            return failure("unknown request " + method, 404)
+    end
+    return fine()
+end
+
+private function api(web.request req) returns web.response
+    if not ("x-modmancer-token" in req.headers) or not crypto.secure_equal(req.headers["x-modmancer-token"], host.token) do
+        return failure("not authorized", 403)
+    end
+    try
+        return handle(req.params["*"], json.parse(req.body if req.body != "" else "{{}}"))
+    catch Error e
+        return failure(e.message, 500)
+    end
+end
+
+const map<string, string> MEDIA = {
+    ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".gif": "image/gif", ".woff2": "font/woff2",
+    ".ogg": "audio/ogg", ".mp3": "audio/mpeg", ".cur": "image/x-icon", ".txt": "text/plain; charset=utf-8"
+}
+
+private function send(string path, bool keep = false) returns web.response
+    if not fs.is_file(path) do
+        return web.text("not found", 404)
+    end
+    var r = web.text(fs.read(path))
+    var extension = fs.extension(path).lower()
+    r.headers["content-type"] = MEDIA[extension] if extension in MEDIA else "application/octet-stream"
+    r.headers["cache-control"] = "max-age=86400" if keep else "no-store"
+    return r
+end
+
+private function allowed(web.request req) returns bool
+    return crypto.secure_equal(req.params["token"], host.token)
+end
+
+private function project_file(web.request req) returns web.response
+    if not allowed(req) do
+        return web.text("not authorized", 403)
+    end
+    try
+        return send(inside(req.params["*"]))
+    catch Error e
+        return web.text(e.message, 404)
+    end
+end
+
+private function game_file(web.request req) returns web.response
+    if not allowed(req) do
+        return web.text("not authorized", 403)
+    end
+    var name = req.params["*"]
+    var version = MINECRAFT if host.root == "" else project.setting(host.root, "Flint", "minecraft", MINECRAFT)
+    try
+        if name == "pack.json" do
+            guard.lock()
+            defer guard.unlock()
+            return send(mc.pack(version))
+        else if name.starts_with("sound/") do
+            var r = send(mc.sound(version, name.slice(6)), true)
+            r.headers["content-type"] = "audio/ogg"
+            return r
+        end
+        return web.text("not found", 404)
+    catch Error e
+        return web.text(e.message, 404)
+    end
+end
+
+private function asset(web.request req) returns web.response
+    var name = req.params["*"]
+    if name.contains("..") do
+        return web.text("not found", 404)
+    end
+    return send(fs.join(host.home, "web", name), name.starts_with("vendor/") or name.starts_with("fonts/"))
+end
+
+private function index(web.request req) returns web.response
+    return send(fs.join(host.home, "web/index.html"))
+end
+
+# Starting ----------------------------------------------------------------------------------
+
+private function prepare(string root, int port, string address) returns void
+    host.home = find_home()
+    host.token = os.env("MODMANCER_TOKEN")
+    if host.token == "" do
+        host.token = crypto.token(24)
+    end
+    host.port = port
+    host.address = address
+    host.scratch = fs.join(fs.temp_dir(), "modmancer-{os.pid()}")
+    fs.mkdir(host.scratch)
+    if root != "" do
+        open_project(root)
+    end
+    host.compiler = find_compiler()
+    host.flint = find_flint()
+end
+
+function url() returns string
+    var shown = "127.0.0.1" if host.address == "0.0.0.0" or host.address == "::" else host.address
+    return "http://{shown}:{host.port}/?t={host.token}"
+end
+
+function open_browser(string address) returns void
+    try
+        if fs.exists("/bin/sh") do
+            os.start(["sh", "-c", "xdg-open \"$1\" 2>/dev/null || open \"$1\"", "sh", address], fs.join(fs.temp_dir(), "modmancer-open.log"))
+        else do
+            os.start(["cmd.exe", "/c", "start", "", address])
+        end
+    catch ProcessError e
+        print "open {address} in a browser"
+    end
+end
+
+# Ends the host when the window that started it is gone.
+private function watch(int parent) returns void
+    while true do
+        time.sleep(2.0)
+        if fs.exists("/proc/{os.pid()}") and not fs.exists("/proc/{parent}") do
+            stop_all()
+            os.exit(0)
+        end
+    end
+end
+
+function serve(string root, int port, string address, bool open) returns int
+    prepare(root, port, address)
+    web.workers(4)
+    web.route("GET", "/", index, port, address)
+    web.route("GET", "/project/:token/*", project_file, port, address)
+    web.route("GET", "/game/:token/*", game_file, port, address)
+    web.route("POST", "/api/*", api, port, address)
+    web.route("GET", "/*", asset, port, address)
+    if os.env("MODMANCER_PARENT") != "" do
+        int parent = int(os.env("MODMANCER_PARENT"))
+        spawn watch(parent)
+    end
+    print "Modmancer {VERSION}{": " + host.root if host.root != "" else ""}"
+    print "Serving at {url()}"
+    if open do
+        open_browser(url())
+    end
+    try
+        web.wait()
+    finally
+        stop_all()
+    end
+    return 0
+end
+
+private function free_port() returns int
+    var listener = net.listen("127.0.0.1", 0)
+    int port = listener.port()
+    listener.close()
+    return port
+end
+
+# The editor in a desktop window, with its host in a second process.
+function window(string root, bool fall_back) returns int
+    host.home = find_home()
+    var token = crypto.token(24)
+    int port = free_port()
+    var log = fs.join(fs.temp_dir(), "modmancer-host-{os.pid()}.log")
+    var link = "/proc/{os.pid()}/exe"
+    var own = os.run(["readlink", link]).stdout.trim() if fs.exists(link) else ""
+    string[] command = [own if fs.basename(own) in ["flywheel", "fw"] else "flywheel", fs.join(host.home, "cli.fw"), "--",
+        "serve", "--port", string(port), "--no-open"]
+    if root != "" do
+        command.push(fs.absolute(root))
+    end
+    var p = os.process(command)
+    p.env["MODMANCER_TOKEN"] = token
+    p.env["MODMANCER_HOME"] = host.home
+    p.env["MODMANCER_PARENT"] = string(os.pid())
+    int child = p.start(log)
+    var address = "http://127.0.0.1:{port}/?t={token}"
+    bool ready = false
+    for attempt in 0..<300 do
+        if not os.alive(child) do
+            break
+        end
+        try
+            net.connect("127.0.0.1", port, 0.2).close()
+            ready = true
+            break
+        catch NetworkError e
+            time.sleep(0.1)
+        end
+    end
+    if not ready do
+        warn("modmancer: the host did not start:\n" + (fs.read(log) if fs.exists(log) else ""))
+        return 1
+    end
+    int status = 0
+    try
+        var view = desktop.window("Modmancer", 1480, 920)
+        view.load(<html>
+            <head><title>Modmancer</title></head>
+            <body style="margin:0;background:#14191c;overflow:hidden">
+                <iframe src={address} allow="clipboard-read; clipboard-write; fullscreen; pointer-lock; autoplay" style="border:0;position:fixed;inset:0;width:100vw;height:100vh"></iframe>
+            </body>
+        </html>)
+        view.run()
+    catch DesktopError e
+        if not fall_back do
+            warn("modmancer: " + e.message)
+            status = 1
+        else do
+            print "No desktop window is available here ({e.message})."
+            print "Modmancer is running at {address}"
+            open_browser(address)
+            os.wait(child)
+        end
+    finally
+        if os.alive(child) do
+            os.kill(child)
+        end
+    end
+    return status
+end
+
+const string USAGE = "modmancer [desktop|serve] [PROJECT] [--port N] [--host H] [--no-open]
+
+  modmancer             open the editor in a window (in the browser when there is no desktop backend)
+  modmancer serve       serve the editor at http://127.0.0.1:4757/ and open the browser
+
+PROJECT is a Flint project, a directory with a jar.cw; without one, the editor asks."
+
+function main(string[] args) returns int
+    string command = ""
+    string root = ""
+    int port = DEFAULT_PORT
+    string address = "127.0.0.1"
+    bool open = true
+    int i = 0
+    while i < args.length do
+        var a = args[i]
+        if a in ["-h", "--help", "help"] do
+            print USAGE
+            return 0
+        else if a in ["-v", "--version", "version"] do
+            print "modmancer " + VERSION
+            return 0
+        else if a in ["serve", "desktop"] and command == "" do
+            command = a
+        else if a == "--no-open" do
+            open = false
+        else if a == "--port" and i + 1 < args.length do
+            i += 1
+            port = int(args[i])
+        else if a == "--host" and i + 1 < args.length do
+            i += 1
+            address = args[i]
+        else if a.starts_with("-") do
+            print "modmancer: unknown option {a}\n{USAGE}"
+            return 2
+        else do
+            root = a
+        end
+        i += 1
+    end
+    if root == "" and fs.exists("jar.cw") do
+        root = fs.cwd()
+    end
+    if root != "" and not fs.exists(fs.join(root, "jar.cw")) do
+        print "modmancer: {root} is not a Flint project (it has no jar.cw); `flint new NAME` starts one"
+        return 2
+    end
+    if command == "serve" do
+        return serve(root, port, address, open)
+    end
+    return window(root, command == "")
+end

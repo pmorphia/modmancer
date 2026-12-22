@@ -1,0 +1,250 @@
+# Turns a scene (modmancer/scene.json) into the file that starts the mod, modmancer_scene.fw.
+import crypto
+import fs
+import json
+import .project
+
+# A text as a Flywheel literal: braces are doubled so that nothing in it is interpolated.
+function literal(string text) returns string
+    return json.encode(text).replace("{{", "{{{{").replace("}}", "}}}}")
+end
+
+private const int SPAN = 1048576
+
+private function key_of(int x, int y, int z) returns int
+    return ((x + SPAN) * 2097152 + (z + SPAN)) * 4096 + (y + 2048)
+end
+
+# The blocks as few boxes, "palette x y z x y z;": each grows along x, then z, then y.
+function boxes(json.value blocks) returns string
+    map<int, int> at = {}
+    int[] flat = []
+    for n in json.items(blocks) do
+        flat.push(json.as_int(n))
+    end
+    for i in 0..<(flat.length // 4) do
+        at[key_of(flat[i * 4], flat[i * 4 + 1], flat[i * 4 + 2])] = flat[i * 4 + 3]
+    end
+    string[] out = []
+    for i in 0..<(flat.length // 4) do
+        int x = flat[i * 4]
+        int y = flat[i * 4 + 1]
+        int z = flat[i * 4 + 2]
+        int kind = flat[i * 4 + 3]
+        if not (key_of(x, y, z) in at) do
+            continue
+        end
+        int x1 = x
+        while x1 - x < 60 and has(at, x1 + 1, y, z, kind) do
+            x1 += 1
+        end
+        int x0 = x
+        while x1 - x0 < 60 and has(at, x0 - 1, y, z, kind) do
+            x0 -= 1
+        end
+        int z1 = z
+        while z1 - z < 60 and row(at, x0, x1, y, z1 + 1, kind) do
+            z1 += 1
+        end
+        int y1 = y
+        while y1 - y < 60 and sheet(at, x0, x1, y1 + 1, z, z1, kind) do
+            y1 += 1
+        end
+        for a in x0..x1 do
+            for b in y..y1 do
+                for c in z..z1 do
+                    at.remove(key_of(a, b, c))
+                end
+            end
+        end
+        out.push("{kind} {x0} {y} {z} {x1} {y1} {z1};")
+    end
+    return out.join("")
+end
+
+private function has(map<int, int> at, int x, int y, int z, int kind) returns bool
+    var key = key_of(x, y, z)
+    return key in at and at[key] == kind
+end
+
+private function row(map<int, int> at, int x0, int x1, int y, int z, int kind) returns bool
+    for x in x0..x1 do
+        if not has(at, x, y, z, kind) do
+            return false
+        end
+    end
+    return true
+end
+
+private function sheet(map<int, int> at, int x0, int x1, int y, int z0, int z1, int kind) returns bool
+    for z in z0..z1 do
+        if not row(at, x0, x1, y, z, kind) do
+            return false
+        end
+    end
+    return true
+end
+
+private function text(json.value v, string key, string fallback = "") returns string
+    return json.as_string(v[key]) if json.has(v, key) and json.kind(v[key]) == "string" else fallback
+end
+
+private function number(json.value v, string key, double fallback) returns double
+    return json.as_double(v[key]) if json.has(v, key) and json.kind(v[key]) == "number" else fallback
+end
+
+# New items and blocks made in the editor.
+private function content(json.value scene) returns string[]
+    string[] out = []
+    if not json.has(scene, "content") do
+        return out
+    end
+    for c in json.items(scene["content"]) do
+        var name = literal(text(c, "name"))
+        match text(c, "kind")
+            case "block" do
+                out.push("flint.block({name}, {number(c, "hardness", 1.5)}, {number(c, "resistance", 6.0)}, {int(number(c, "light", 0.0))})")
+            case "food" do
+                out.push("flint.food_item({name}, {int(number(c, "food", 4.0))}, {number(c, "saturation", 0.6)})")
+            case "tool" do
+                out.push("flint.tool({name}, {literal(text(c, "tool", "sword"))}, {literal(text(c, "strength", "iron"))})")
+            else do
+                out.push("flint.item({name}, {int(number(c, "stack", 64.0))})")
+        end
+    end
+    return out
+end
+
+# One argument of a call from a wire, by the parameter's type and name.
+private function argument(string parameter) returns string
+    var words = parameter.split("=")[0].trim().split()
+    var type = words[0]
+    var name = words[words.length - 1]
+    if type == "flint.Player" or type == "flint.Entity" or type == "Player" or type == "Entity" do
+        return "player"
+    else if type == "flint.Place" or type == "Place" do
+        return "flint.place(flint.overworld(), x, y, z)"
+    else if type == "int" do
+        return name if name in ["x", "y", "z"] else "0"
+    else if type == "double" or type == "float" do
+        return "double({name})" if name in ["x", "y", "z"] else "0.0"
+    else if type == "string" do
+        return "who"
+    else if type == "bool" do
+        return "false"
+    end
+    throw ValueError("a component cannot give a function a {type} ({parameter.trim()})")
+end
+
+class Problem
+    string part
+    string message
+end
+
+class Result
+    string code
+    string content
+    Problem[] problems
+end
+
+function generate(string root, json.value scene) returns Result
+    Problem[] problems = []
+    map<string, project.Function> known = {}
+    for f in project.functions(root) do
+        known[f.module + "." + f.name] = f
+    end
+    # Functions that wires and runners call, with the part that wants each.
+    map<string, string> wanted = {}
+    for l in json.items(scene["links"]) do
+        if text(l, "to") == "" do
+            wanted[text(l, "action")] = text(l, "from")
+        end
+    end
+    for c in json.items(scene["components"]) do
+        if text(c, "type") == "runner" do
+            var script = text(c["props"], "script")
+            if script == "" do
+                problems.push(Problem(text(c, "id"), "{text(c, "name")} has no script to run yet"))
+            else do
+                wanted[script] = text(c, "id")
+            end
+        end
+    end
+    string[] modules = []
+    var main = project.main_file(root)
+    if main != "" do
+        modules.push(main.slice(0, main.length - 3))
+    end
+    for file in project.files(root) do
+        if file.starts_with("scripts/") and file.ends_with(".fw") do
+            modules.push(file.slice(0, file.length - 3))
+        end
+    end
+    string[] calls = []
+    for name, part in wanted do
+        if not (name in known) do
+            problems.push(Problem(part, "there is no function {name} any more"))
+            continue
+        end
+        var f = known[name]
+        if not (f.module in modules) do
+            modules.push(f.module)
+        end
+        string[] arguments = []
+        try
+            if f.parameters.trim() != "" do
+                for p in f.parameters.split(",") do
+                    arguments.push(argument(p))
+                end
+            end
+        catch ValueError e
+            problems.push(Problem(part, "{name}: {e.message}"))
+            continue
+        end
+        var call = "script_{modules.index_of(f.module)}.{f.name}({arguments.join(", ")})"
+        var branch = "    {"if" if calls.length == 0 else "else if"} name == {literal(name)} do\n"
+        if "player" in arguments do
+            branch += "        for player in people do\n            {call}\n        end\n"
+        else do
+            branch += "        {call}\n"
+        end
+        calls.push(branch)
+    end
+
+    var packed = boxes(scene["blocks"])
+    var stamp = crypto.sha1(json.encode(scene["palette"]) + packed).slice(0, 12)
+    string[] pieces = []
+    for key in ["origin", "components", "links", "palette"] do
+        pieces.push(json.encode(key) + ":" + json.stringify(scene[key]))
+    end
+    pieces.push("\"boxes\":" + json.encode(packed))
+    pieces.push("\"quiet\":" + ("false" if json.has(scene, "quiet") and not json.as_bool(scene["quiet"]) else "true"))
+    var data = "{{" + pieces.join(",") + "}}"
+
+    string code = "# Written by Modmancer from modmancer/scene.json; changes made here are lost.\n"
+    code += "# It starts the mod: new things first, then the author's own files, then the scene.\nimport flint\nimport .modmancer.content as content\nimport .modmancer.stage as stage\n"
+    for i in 0..<modules.length do
+        code += "import .{modules[i].replace("/", ".")} as script_{i}\n"
+    end
+    code += "\n"
+    # A text in a jar can be 65535 bytes long, so the scene comes in parts.
+    int parts = 0
+    int at = 0
+    string whole = ""
+    while at < data.length do
+        code += "private function part_{parts}() returns string\n    return {literal(data.slice(at, at + 15000))}\nend\n\n"
+        whole += (" + " if parts > 0 else "") + "part_{parts}()"
+        parts += 1
+        at += 15000
+    end
+    code += "function call_script(string name, flint.Player[] people, string who, int x, int y, int z) returns void\n"
+    code += calls.join("")
+    if calls.length > 0 do
+        code += "    else do\n        flint.warn(\"there is no script \" + name)\n    end\n"
+    else do
+        code += "    flint.warn(\"there is no script \" + name)\n"
+    end
+    code += "end\n\nstage.begin({whole}, {literal(stamp)}, call_script)\n"
+    var things = "# Items and blocks made in Modmancer; it writes this file again when they change.\nimport flint\n\n" + content(scene).join("\n") + "\n"
+    return Result(code, things, problems)
+end

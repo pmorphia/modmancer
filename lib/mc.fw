@@ -1,0 +1,122 @@
+# What the editor shows of Minecraft: block models, pictures, names, and sounds, read from the copy
+# of the game that Flint keeps on this computer. Nothing of the game comes with Modmancer.
+import compress
+import encoding
+import fs
+import json
+import os
+
+function cache() returns string
+    var own = os.env("FLINT_HOME")
+    if own != "" do
+        return own
+    end
+    var base = os.env("XDG_CACHE_HOME")
+    if base == "" do
+        base = fs.join(os.env("HOME") if os.env("HOME") != "" else os.env("LOCALAPPDATA"), ".cache")
+    end
+    return fs.join(base, "flint")
+end
+
+function client_jar(string version) returns string
+    return fs.join(cache(), version, "client.jar")
+end
+
+function ready(string version) returns bool
+    return fs.exists(client_jar(version))
+end
+
+private function pack_path(string version) returns string
+    return fs.join(fs.dirname(cache()), "modmancer", version + "-pack-3.json")
+end
+
+private function raw_map(map<string, string> parts) returns string
+    string[] out = []
+    for name, value in parts do
+        out.push(json.encode(name) + ":" + value)
+    end
+    return "{{" + out.join(",") + "}}"
+end
+
+# Everything the editor draws with, as one JSON file; made once for each version of the game.
+function pack(string version) returns string
+    var kept = pack_path(version)
+    if fs.exists(kept) do
+        return kept
+    end
+    const string ASSETS = "assets/minecraft/"
+    map<string, string> states = {}
+    map<string, string> models = {}
+    map<string, string> items = {}
+    map<string, string> textures = {}
+    string[] particles = []
+    string language = "{{}}"
+    for name, data in compress.unzip(fs.read(client_jar(version))) do
+        if not name.starts_with(ASSETS) do
+            continue
+        end
+        var path = name.slice(ASSETS.length)
+        var dot = path.find_last(".")
+        var stem = path.slice(0, dot) if dot > 0 else path
+        if path.starts_with("blockstates/") and path.ends_with(".json") do
+            states[stem.slice(12)] = data
+        else if path.starts_with("models/") and path.ends_with(".json") do
+            models[stem.slice(7)] = data
+        else if path.starts_with("items/") and path.ends_with(".json") do
+            items[stem.slice(6)] = data
+        else if path.starts_with("textures/") and path.ends_with(".png") do
+            var picture = stem.slice(9)
+            if picture.starts_with("block/") or picture.starts_with("item/") or picture.starts_with("entity/") do
+                textures[picture] = json.encode(encoding.base64_encode(data))
+            end
+        else if path.starts_with("particles/") and path.ends_with(".json") do
+            particles.push(stem.slice(10))
+        else if path == "lang/en_us.json" do
+            language = data
+        end
+    end
+    var words = json.parse(language)
+    map<string, string> names = {}
+    for key in json.keys(words) do
+        if key.starts_with("block.minecraft.") or key.starts_with("item.minecraft.") or key.starts_with("entity.minecraft.") or key.starts_with("effect.minecraft.") do
+            if key.split(".").length == 3 do
+                names[key.replace(".minecraft.", ".")] = json.as_string(json.get(words, key))
+            end
+        end
+    end
+    string[] sounds = []
+    try
+        sounds = json.keys(json.load(asset(version, "minecraft/sounds.json")))
+    catch Error e
+        sounds = []
+    end
+    var text = "{{\"version\":" + json.encode(version) + ",\"states\":" + raw_map(states) + ",\"models\":" + raw_map(models) +
+        ",\"items\":" + raw_map(items) + ",\"textures\":" + raw_map(textures) + ",\"names\":" + json.encode(names) +
+        ",\"particles\":" + json.encode(particles) + ",\"sounds\":" + json.encode(sounds) + "}}"
+    fs.mkdir(fs.dirname(kept))
+    fs.write(kept + ".part", text)
+    fs.move(kept + ".part", kept)
+    return kept
+end
+
+# Sounds are kept under their checksums; the index says which.
+function asset(string version, string name) returns string
+    var about = json.load(fs.join(cache(), version, "flint.json"))
+    var id = json.as_string(about["game"]["assetIndex"]["id"])
+    var index = json.load(fs.join(cache(), "assets", "indexes", id + ".json"))
+    var hash = json.as_string(json.get(json.get(index["objects"], name), "hash"))
+    return fs.join(cache(), "assets", "objects", hash[0..1], hash)
+end
+
+# The file of a sound event such as "block.note_block.pling".
+function sound(string version, string event) returns string
+    var all = json.load(asset(version, "minecraft/sounds.json"))
+    var first = json.get(all, event)["sounds"][0]
+    if json.kind(first) == "object" do
+        if json.has(first, "type") and json.as_string(first["type"]) == "event" do
+            return sound(version, json.as_string(first["name"]).replace("minecraft:", ""))
+        end
+        first = first["name"]
+    end
+    return asset(version, "minecraft/sounds/{json.as_string(first).replace("minecraft:", "")}.ogg")
+end

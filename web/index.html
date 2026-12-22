@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en" data-theme="night">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Modmancer</title>
+<link rel="stylesheet" href="css/app.css">
+<script type="importmap">{"imports": {"three": "./vendor/three.module.js"}}</script>
+<script src="vendor/blockly.js" defer></script>
+<script src="vendor/blockly-en.js" defer></script>
+<script src="vendor/codemirror.js" defer></script>
+<script src="vendor/flywheel-lang.js" defer></script>
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<header id="top">
+  <button id="brand" title="Projects"><i class="cube" aria-hidden="true"></i><span id="project-name">Modmancer</span></button>
+  <nav id="tabs" role="tablist" aria-label="Workspaces"><i id="hopper" aria-hidden="true"></i></nav>
+  <div id="top-right"><span id="saved" aria-live="polite"></span><div id="sky-dial" role="radiogroup" aria-label="Time of day"></div><button id="help" class="ghost" title="Tutorial"></button><button id="play" class="solid"></button></div>
+</header>
+<main id="views">
+  <section class="view" id="view-editor" role="tabpanel" aria-label="Editor">
+    <canvas id="world" tabindex="0" aria-label="The scene, seen through a camera you can fly"></canvas>
+    <div id="labels" aria-hidden="true"></div>
+    <svg id="tether" aria-hidden="true"><path/></svg>
+    <div id="crosshair" aria-hidden="true"></div>
+    <div id="marquee" hidden></div>
+    <div id="tools" class="px" role="toolbar" aria-label="Tools" aria-orientation="vertical"></div>
+    <aside id="inspector" class="px" hidden aria-label="Properties"></aside>
+    <div id="tray"><div id="options" class="px"></div><div id="hotbar" class="px" role="toolbar" aria-label="Hotbar"></div></div>
+    <div id="readout"></div>
+    <aside id="library" class="px" aria-label="Library"></aside>
+  </section>
+  <section class="view" id="view-scripts" role="tabpanel" aria-label="Scripts" hidden></section>
+  <section class="view" id="view-resources" role="tabpanel" aria-label="Resources" hidden></section>
+  <section class="view" id="view-mod" role="tabpanel" aria-label="Mod" hidden></section>
+</main>
+<aside id="console" hidden aria-label="Game output"></aside>
+<div id="layer"></div>
+<div id="toasts" role="status"></div>
+<div id="curtain"><div class="strike"><i class="flint"></i><i class="steel"></i><b></b></div><p>Striking a light</p></div>
+</body>
+</html>

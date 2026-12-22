@@ -1,0 +1,19 @@
+[package]
+name = "modmancer"
+author = "polymorphia"
+version = "alpha-1"
+description = "A world editor for making Minecraft mods with Flint: place, wire, script, and draw"
+main = "modmancer.fw"
+exclude = ["tests/*", "tools/*", ".gitignore"]
+
+[dependencies]
+
+[dev-dependencies]
+
+[scripts]
+test = "flywheel --test tests/"
+
+[commands]
+
+modmancer = "cli.fw"
+mm = "cli.fw"

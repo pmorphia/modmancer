@@ -1,0 +1,407 @@
+// The world the editor shows: blocks in chunks, the ground, the sky, and the camera that flies
+// through them.
+import * as THREE from "three";
+import { app, $, on, Spring, clamp, lerp, calm, typing, emit } from "./util.js";
+import * as mc from "./mc.js";
+import { THEMES, current } from "./theme.js";
+
+export const canvas = $("#world");
+export const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+export const scene = new THREE.Scene();
+export const camera = new THREE.PerspectiveCamera(70, 1, 0.05, 900);
+camera.rotation.order = "YXZ";
+const NEAR_GROUND = 44;
+
+// Blocks -----------------------------------------------------------------------------------
+
+const chunks = new Map(), dirty = new Set();
+let palette = [null], numbers = new Map();
+const blockGroup = new THREE.Group();
+scene.add(blockGroup);
+const chunkKey = (x, y, z) => `${x >> 4},${y >> 4},${z >> 4}`;
+const cellOf = (x, y, z) => (x & 15) | (z & 15) << 4 | (y & 15) << 8;
+
+export function getBlock(x, y, z) {
+  const c = chunks.get(chunkKey(x, y, z));
+  return c ? palette[c.data[cellOf(x, y, z)]] : null;
+}
+export function setBlock(x, y, z, state) {
+  const key = chunkKey(x, y, z);
+  let c = chunks.get(key);
+  if (!c) { if (!state) return; chunks.set(key, c = { x: x >> 4, y: y >> 4, z: z >> 4, data: new Uint16Array(4096), meshes: [] }); }
+  if (state && !numbers.has(state)) { numbers.set(state, palette.length); palette.push(state); }
+  c.data[cellOf(x, y, z)] = state ? numbers.get(state) : 0;
+  dirty.add(key);
+  for (const [dx, dy, dz] of mc.DIR_LIST) { const k = chunkKey(x + dx, y + dy, z + dz); if (chunks.has(k)) dirty.add(k); }
+  for (const dx of [-1, 1]) for (const dz of [-1, 1]) { const k = chunkKey(x + dx, y, z + dz); if (k !== key && chunks.has(k)) dirty.add(k); }
+  if (y === -1) groundAt.set(1e9, 0);
+}
+export function saveBlocks() {
+  const used = new Map(), data = [], out = [];
+  for (const c of chunks.values()) c.data.forEach((n, i) => {
+    if (!n) return;
+    if (!used.has(n)) { used.set(n, out.length); out.push(palette[n]); }
+    data.push(c.x * 16 + (i & 15), c.y * 16 + (i >> 8), c.z * 16 + (i >> 4 & 15), used.get(n));
+  });
+  return { palette: out, blocks: data };
+}
+export function loadBlocks(saved) {
+  for (const c of chunks.values()) for (const m of c.meshes) { blockGroup.remove(m); m.geometry.dispose(); }
+  chunks.clear(); dirty.clear(); palette = [null]; numbers = new Map();
+  const b = saved?.blocks || [];
+  for (let i = 0; i < b.length; i += 4) setBlock(b[i], b[i + 1], b[i + 2], saved.palette[b[i + 3]]);
+}
+export const remeshAll = () => { for (const k of chunks.keys()) dirty.add(k); groundAt.set(1e9, 0); };
+export function* allBlocks() {
+  for (const c of chunks.values()) for (let i = 0; i < 4096; i++) if (c.data[i]) yield [c.x * 16 + (i & 15), c.y * 16 + (i >> 8), c.z * 16 + (i >> 4 & 15), palette[c.data[i]]];
+}
+
+const fullAt = (x, y, z) => { const s = getBlock(x, y, z); return s ? mc.bake(s).full : y < 0; };
+
+function mesh(key) {
+  const c = chunks.get(key);
+  for (const m of c.meshes) { blockGroup.remove(m); m.geometry.dispose(); }
+  c.meshes = [];
+  const parts = [newPart(), newPart()];
+  for (let i = 0; i < 4096; i++) {
+    if (!c.data[i]) continue;
+    const x = c.x * 16 + (i & 15), y = c.y * 16 + (i >> 8), z = c.z * 16 + (i >> 4 & 15);
+    const b = mc.bake(palette[c.data[i]]), part = parts[b.translucent() ? 1 : 0];
+    for (const q of b.quads) {
+      if (q.cull >= 0) {
+        const d = mc.DIR_LIST[q.cull], other = getBlock(x + d[0], y + d[1], z + d[2]);
+        if (other ? mc.bake(other).full || (b.same && mc.bake(other).id === b.id) : y + d[1] < 0 && d[1] < 0) continue;
+      }
+      const at = part.position.length / 3, shades = [];
+      for (let v = 0; v < 4; v++) {
+        const px = q.points[v * 3], py = q.points[v * 3 + 1], pz = q.points[v * 3 + 2];
+        part.position.push(x + px, y + py, z + pz);
+        part.normal.push(...q.normal);
+        part.uv.push(q.uvs[v * 2], q.uvs[v * 2 + 1]);
+        part.layer.push(q.layer);
+        part.cell.push(x, y, z);
+        // Corners between other blocks are darker.
+        let light = 1;
+        if (q.cull >= 0 && !b.glow) {
+          const d = mc.DIR_LIST[q.cull], sx = px > 0.5 ? 1 : -1, sy = py > 0.5 ? 1 : -1, sz = pz > 0.5 ? 1 : -1;
+          const [a, e] = d[0] ? [[0, sy, 0], [0, 0, sz]] : d[1] ? [[sx, 0, 0], [0, 0, sz]] : [[sx, 0, 0], [0, sy, 0]];
+          const X = x + d[0], Y = y + d[1], Z = z + d[2];
+          const one = fullAt(X + a[0], Y + a[1], Z + a[2]), two = fullAt(X + e[0], Y + e[1], Z + e[2]);
+          const far = fullAt(X + a[0] + e[0], Y + a[1] + e[1], Z + a[2] + e[2]);
+          light = 1 - 0.17 * (one && two ? 3 : one + two + far);
+        }
+        if (b.glow) light = 1.7;
+        shades.push(light);
+        part.color.push(q.tint[0] * light, q.tint[1] * light, q.tint[2] * light);
+      }
+      if (shades[0] + shades[2] >= shades[1] + shades[3]) part.index.push(at, at + 1, at + 2, at, at + 2, at + 3);
+      else part.index.push(at + 1, at + 2, at + 3, at + 1, at + 3, at);
+    }
+  }
+  parts.forEach((p, i) => {
+    if (!p.index.length) return;
+    const g = new THREE.BufferGeometry();
+    for (const [name, size] of [["position", 3], ["normal", 3], ["uv", 2], ["layer", 1], ["cell", 3], ["color", 3]]) g.setAttribute(name, new THREE.Float32BufferAttribute(p[name], size));
+    g.setIndex(p.index);
+    const m = new THREE.Mesh(g, i ? mc.clear : mc.solid);
+    m.customDepthMaterial = mc.depth;
+    m.castShadow = !i; m.receiveShadow = true;
+    m.renderOrder = i;
+    blockGroup.add(m);
+    c.meshes.push(m);
+  });
+}
+const newPart = () => ({ position: [], normal: [], uv: [], layer: [], cell: [], color: [], index: [] });
+
+// Which block a ray meets first, as the game steps through cells. The ground counts too.
+export function castBlocks(ray, reach = 160, skip = null) {
+  const o = ray.origin, d = ray.direction, cell = [Math.floor(o.x), Math.floor(o.y), Math.floor(o.z)];
+  const from = [o.x, o.y, o.z], dir = [d.x, d.y, d.z], step = dir.map(Math.sign);
+  const delta = dir.map((n) => n ? Math.abs(1 / n) : Infinity);
+  const next = dir.map((n, i) => n ? (n > 0 ? cell[i] + 1 - from[i] : from[i] - cell[i]) * delta[i] : Infinity);
+  let t = 0, axis = -1;
+  while (t < reach) {
+    const state = skip?.(...cell) ? null : getBlock(...cell);
+    if (axis >= 0 && (state || cell[1] === -1)) {
+      const normal = [0, 0, 0];
+      normal[axis] = -step[axis];
+      return { cell: [...cell], normal, state, ground: !state, distance: t, point: o.clone().addScaledVector(d, t) };
+    }
+    axis = next[0] < next[1] ? (next[0] < next[2] ? 0 : 2) : next[1] < next[2] ? 1 : 2;
+    t = next[axis]; next[axis] += delta[axis]; cell[axis] += step[axis];
+  }
+  return null;
+}
+
+// Ground -----------------------------------------------------------------------------------
+
+let ground, plain;
+const groundAt = new THREE.Vector2(1e9, 0);
+function buildGround() {
+  if (ground) { scene.remove(ground, plain); ground.dispose(); }
+  const grass = mc.defaultState("grass_block"), size = NEAR_GROUND * 2;
+  ground = new THREE.InstancedMesh(mc.geometryOf(grass, false), mc.solid, size * size);
+  ground.receiveShadow = true; ground.frustumCulled = false;
+  const top = mc.bake(grass).quads.find((q) => q.normal[1] > 0.9), g = new THREE.PlaneGeometry(900, 900);
+  g.rotateX(-Math.PI / 2);
+  const uv = g.attributes.uv;
+  for (let i = 0; i < 4; i++) uv.setXY(i, uv.getX(i) * 900, uv.getY(i) * 900);
+  g.setAttribute("layer", new THREE.Float32BufferAttribute(Array(4).fill(top.layer), 1));
+  g.setAttribute("cell", new THREE.Float32BufferAttribute(Array(4).fill([5e4, 0, 5e4]).flat(), 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(Array(4).fill(top.tint).flat(), 3));
+  plain = new THREE.Mesh(g, mc.solid);
+  plain.frustumCulled = false; plain.visible = false; plain.receiveShadow = true;
+  scene.add(ground, plain);
+  groundAt.set(1e9, 0);
+}
+function moveGround() {
+  const x = Math.round(camera.position.x / 8) * 8, z = Math.round(camera.position.z / 8) * 8;
+  if (groundAt.x === x && groundAt.y === z) return;
+  groundAt.set(x, z);
+  const m = new THREE.Matrix4();
+  let i = 0;
+  for (let a = -NEAR_GROUND; a < NEAR_GROUND; a++) for (let b = -NEAR_GROUND; b < NEAR_GROUND; b++) {
+    m.makeTranslation(x + a, getBlock(x + a, -1, z + b) ? -500 : -1, z + b);
+    ground.setMatrixAt(i++, m);
+  }
+  ground.instanceMatrix.needsUpdate = true;
+  plain.position.set(x, -0.02, z);
+}
+
+// Sky --------------------------------------------------------------------------------------
+
+const sun = new THREE.DirectionalLight(), fill = new THREE.HemisphereLight();
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.03;
+Object.assign(sun.shadow.camera, { left: -38, right: 38, top: 38, bottom: -38, near: 1, far: 190 });
+scene.add(sun, sun.target, fill);
+scene.fog = new THREE.Fog(0, 60, 190);
+const sky = new THREE.Mesh(new THREE.SphereGeometry(700, 24, 16), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { top: { value: new THREE.Color() }, low: { value: new THREE.Color() }, disc: { value: new THREE.Color() }, toSun: { value: new THREE.Vector3() }, night: { value: 0 } },
+  vertexShader: "varying vec3 at; void main() { at = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+  fragmentShader: `varying vec3 at; uniform vec3 top, low, disc, toSun; uniform float night;
+    float square(vec3 d, vec3 c, float size) { vec3 r = normalize(cross(c, vec3(0.0, 0.0, 1.0))), u = cross(r, c); float f = dot(d, c); return f > 0.0 ? step(max(abs(dot(d, r)), abs(dot(d, u))), size) : 0.0; }
+    void main() {
+      vec3 d = normalize(at);
+      float k = pow(clamp(d.y * 1.5 + 0.06, 0.0, 1.0), 0.62);
+      vec3 c = mix(low, top, floor(k * 26.0 + fract(sin(dot(floor(gl_FragCoord.xy / 3.0), vec2(12.98, 78.2))) * 43758.5) * 0.9) / 26.0);
+      c += disc * 0.28 * pow(max(dot(d, toSun), 0.0), 14.0);
+      vec3 cell = floor(d * 230.0); float s = fract(sin(dot(cell, vec3(12.9, 78.2, 37.7))) * 43758.5);
+      c += step(0.9985, s) * night * step(0.0, d.y) * 0.8;
+      c = mix(c, disc, square(d, toSun, 0.07));
+      c = mix(c, vec3(0.86, 0.93, 0.98), square(d, -toSun, 0.05) * night);
+      gl_FragColor = vec4(c, 1.0);
+      #include <colorspace_fragment>
+    }`,
+}));
+sky.renderOrder = -10; sky.frustumCulled = false;
+scene.add(sky);
+const clouds = new THREE.InstancedMesh(new THREE.BoxGeometry(9, 3, 9), new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.72, fog: false }), 420);
+clouds.frustumCulled = false;
+{
+  const m = new THREE.Matrix4(), noise = (x, z) => Math.sin(x * 0.9 + Math.sin(z * 0.7)) + Math.sin(z * 1.1 + x * 0.35) + Math.sin(x * 0.31 - z * 0.53);
+  let i = 0;
+  for (let x = -26; x < 26; x++) for (let z = -26; z < 26; z++) if (i < 420 && noise(x, z) > 1.15) clouds.setMatrixAt(i++, m.makeTranslation(x * 9, 74, z * 9));
+  clouds.count = i;
+}
+scene.add(clouds);
+
+const look = { hour: 0, power: 0, ambient: 0, night: 0, cloud: 1, top: new THREE.Color(), low: new THREE.Color(), sun: new THREE.Color(), fill: new THREE.Color(), fog: new THREE.Color() };
+let from = null, turned = 1;
+const goal = () => { const t = current() || THEMES.night; return { hour: t.hour, power: t.power, ambient: t.ambient, night: t === THEMES.night ? 1 : 0, cloud: t.red ? 0 : 1, ...Object.fromEntries(["top", "low", "sun", "fill", "fog"].map((k) => [k, new THREE.Color(t[k])])) }; };
+function paintSky(k) {
+  const to = goal();
+  for (const key of ["hour", "power", "ambient", "night", "cloud"]) look[key] = from ? lerp(from[key], to[key], k) : to[key];
+  for (const key of ["top", "low", "sun", "fill", "fog"]) from ? look[key].lerpColors(from[key], to[key], k) : look[key].copy(to[key]);
+  const a = look.hour * Math.PI * 2, d = new THREE.Vector3(Math.cos(a), Math.sin(a), 0.42).normalize();
+  sky.material.uniforms.toSun.value.copy(d);
+  sky.material.uniforms.top.value.copy(look.top); sky.material.uniforms.low.value.copy(look.low); sky.material.uniforms.disc.value.copy(look.sun); sky.material.uniforms.night.value = look.night;
+  const up = d.y > 0 ? 1 : -1;
+  sunWay.copy(d).multiplyScalar(up);
+  if (sunWay.y < 0.3) { sunWay.y = 0.3; sunWay.normalize(); }
+  sun.color.copy(look.sun); sun.intensity = look.power * clamp(Math.abs(d.y) * 5, 0, 1);
+  fill.color.copy(look.fill); fill.groundColor.copy(look.fill).multiplyScalar(0.45); fill.intensity = look.ambient;
+  scene.fog.color.copy(look.fog);
+  clouds.material.opacity = 0.72 * look.cloud; clouds.visible = look.cloud > 0.02;
+}
+const sunWay = new THREE.Vector3(0, 1, 0);
+on("theme", () => { from = { ...look, top: look.top.clone(), low: look.low.clone(), sun: look.sun.clone(), fill: look.fill.clone(), fog: look.fog.clone() }; turned = 0; });
+on("ripple", () => { if (!calm()) { mc.wave.center.value.copy(camera.position); mc.wave.ripple.value = -8; } });
+
+// Bits of block that fly when something is placed or broken.
+const BITS = 260, bits = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), BITS), flying = [];
+bits.frustumCulled = false;
+scene.add(bits);
+for (let i = 0; i < BITS; i++) { bits.setColorAt(i, new THREE.Color(1, 1, 1)); bits.setMatrixAt(i, new THREE.Matrix4().makeScale(0, 0, 0)); }
+export function burst(x, y, z, state, count = 14, power = 1) {
+  if (calm() || flying.length > BITS - count) return;
+  const quads = state ? mc.bake(state).quads : [];
+  for (let i = 0; i < count; i++) {
+    const q = quads[i * 7 % (quads.length || 1)], a = q ? mc.averages[q.layer] || [1, 1, 1] : [1, 0.7, 0.3], t = q?.tint || [1, 1, 1], shade = 0.75 + Math.random() * 0.4;
+    flying.push({ at: new THREE.Vector3(x + Math.random(), y + Math.random(), z + Math.random()), v: new THREE.Vector3((Math.random() - 0.5) * 4, Math.random() * 4 + 1, (Math.random() - 0.5) * 4).multiplyScalar(power), life: 0.45 + Math.random() * 0.4, size: 0.05 + Math.random() * 0.08, color: new THREE.Color().setRGB(a[0] * t[0] * shade, a[1] * t[1] * shade, a[2] * t[2] * shade, THREE.SRGBColorSpace) });
+  }
+}
+const hidden = new THREE.Matrix4().makeScale(0, 0, 0), put = new THREE.Matrix4();
+function moveBits(dt) {
+  for (let i = flying.length - 1; i >= 0; i--) {
+    const f = flying[i];
+    f.life -= dt; f.v.y -= 14 * dt; f.at.addScaledVector(f.v, dt);
+    if (f.at.y < 0.03) { f.at.y = 0.03; f.v.set(0, 0, 0); }
+    if (f.life <= 0) flying.splice(i, 1);
+  }
+  for (let i = 0; i < BITS; i++) {
+    const f = flying[i];
+    if (!f) { if (i >= flying.length + 40) break; bits.setMatrixAt(i, hidden); continue; }
+    const s = f.size * Math.min(1, f.life * 5);
+    bits.setMatrixAt(i, put.makeScale(s, s, s).setPosition(f.at)); bits.setColorAt(i, f.color);
+  }
+  bits.instanceMatrix.needsUpdate = true; bits.instanceColor.needsUpdate = true;
+}
+
+// Camera -----------------------------------------------------------------------------------
+
+const keys = new Set(), speed = new THREE.Vector3();
+export const eye = { yaw: Math.PI * 0.25, pitch: -0.42, pace: 9, turning: false };
+const yaw = new Spring(eye.yaw, 900, 60), pitch = new Spring(eye.pitch, 900, 60), wide = new Spring(70, 120, 18);
+let flight = null;
+camera.position.set(11, 9, 11);
+
+export function flyTo(target, distance = 7) {
+  const back = new THREE.Vector3(Math.sin(eye.yaw), 0.55, Math.cos(eye.yaw)).normalize().multiplyScalar(distance);
+  const to = target.clone().add(back);
+  flight = { from: camera.position.clone(), to, t: 0 };
+  lookAt(target, to);
+}
+export function lookAt(target, from = camera.position) {
+  const d = target.clone().sub(from);
+  let y = Math.atan2(-d.x, -d.z);
+  while (y - eye.yaw > Math.PI) y -= Math.PI * 2;
+  while (y - eye.yaw < -Math.PI) y += Math.PI * 2;
+  eye.yaw = y; eye.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z));
+}
+
+let turnedBy = 0, last = null;
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+canvas.addEventListener("pointerdown", (e) => {
+  canvas.focus({ preventScroll: true });
+  if (e.button !== 2) return;
+  eye.turning = true; turnedBy = 0; last = [e.clientX, e.clientY];
+  canvas.classList.add("turning");
+  canvas.setPointerCapture(e.pointerId);
+  try { canvas.requestPointerLock()?.catch?.(() => {}); } catch { /* the pointer stays visible */ }
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (!eye.turning) return;
+  const locked = document.pointerLockElement === canvas;
+  const dx = locked ? e.movementX : e.clientX - last[0], dy = locked ? e.movementY : e.clientY - last[1];
+  last = [e.clientX, e.clientY];
+  turnedBy += Math.abs(dx) + Math.abs(dy);
+  const k = 0.0026 * (app.settings.sensitivity || 1);
+  eye.yaw -= dx * k;
+  eye.pitch = clamp(eye.pitch - dy * k, -1.55, 1.55);
+  flight = null;
+  emit("looked", turnedBy);
+});
+const release = () => { eye.turning = false; canvas.classList.remove("turning"); if (document.pointerLockElement === canvas) document.exitPointerLock(); };
+canvas.addEventListener("pointerup", (e) => { if (e.button === 2) { release(); if (turnedBy < 5) emit("context", e); } });
+canvas.addEventListener("pointercancel", release);
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  if (eye.turning) { eye.pace = clamp(eye.pace * (e.deltaY < 0 ? 1.18 : 0.85), 1.5, 90); emit("pace"); return; }
+  if (emitWheel(e)) return;
+  speed.addScaledVector(camera.getWorldDirection(new THREE.Vector3()), -Math.sign(e.deltaY) * 11);
+}, { passive: false });
+let emitWheel = () => false;
+export const takeWheel = (f) => { emitWheel = f; };
+addEventListener("keydown", (e) => { if (app.tab === "editor" && !typing() && !e.ctrlKey && !e.metaKey && !e.altKey && !$("#layer").children.length) keys.add(e.code); });
+addEventListener("keyup", (e) => keys.delete(e.code));
+addEventListener("blur", () => { keys.clear(); release(); });
+
+function moveCamera(dt) {
+  yaw.target = eye.yaw; pitch.target = eye.pitch;
+  camera.rotation.set(pitch.step(dt), yaw.step(dt), 0);
+  const push = new THREE.Vector3((keys.has("KeyD") ? 1 : 0) - (keys.has("KeyA") ? 1 : 0), 0, (keys.has("KeyS") ? 1 : 0) - (keys.has("KeyW") ? 1 : 0));
+  push.applyAxisAngle(new THREE.Vector3(0, 1, 0), camera.rotation.y);
+  push.y = (keys.has("Space") ? 1 : 0) - (keys.has("ShiftLeft") ? 1 : 0);
+  const moving = push.lengthSq() > 0;
+  if (moving) { flight = null; push.normalize(); emit("flew"); }
+  speed.addScaledVector(push, eye.pace * 9 * dt);
+  speed.multiplyScalar(Math.exp(-dt * 9));
+  camera.position.addScaledVector(speed, dt);
+  if (flight) {
+    flight.t = calm() ? 1 : Math.min(1, flight.t + dt / 0.7);
+    camera.position.lerpVectors(flight.from, flight.to, 1 - (1 - flight.t) ** 4);
+    if (flight.t === 1) flight = null;
+  }
+  camera.position.y = clamp(camera.position.y, 0.2, 260);
+  wide.target = 70 + clamp(speed.length() * 0.35, 0, 12);
+  const f = wide.step(dt);
+  if (Math.abs(camera.fov - f) > 0.01) { camera.fov = f; camera.updateProjectionMatrix(); }
+}
+
+// Frames -----------------------------------------------------------------------------------
+
+const frames = [];
+export const eachFrame = (f) => frames.push(f);
+let before = performance.now(), time = 0, revealing = false;
+export function reveal() {
+  mc.wave.center.value.set(0, 0, 0);
+  mc.wave.reveal.value = calm() ? 1e5 : 0;
+  revealing = true;
+}
+export let awake = true;
+export const setAwake = (on_) => { awake = on_; before = performance.now(); };
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.06, (now - before) / 1000);
+  before = now;
+  if (!awake || !ground) return;
+  time += dt;
+  const { clientWidth: w, clientHeight: ht } = canvas;
+  if (!w || !ht) return;
+  const size = renderer.getSize(new THREE.Vector2());
+  if (size.x !== w || size.y !== ht) { renderer.setSize(w, ht, false); camera.aspect = w / ht; camera.updateProjectionMatrix(); }
+  if (turned < 1) { turned = calm() ? 1 : Math.min(1, turned + dt / 1.5); paintSky(turned * turned * (3 - 2 * turned)); }
+  if (revealing) { mc.wave.reveal.value += dt * (24 + mc.wave.reveal.value * 0.9); if (mc.wave.reveal.value > 400) { mc.wave.reveal.value = 1e5; revealing = false; } }
+  plain.visible = mc.wave.reveal.value > NEAR_GROUND + 25;
+  if (mc.wave.ripple.value > -100) { mc.wave.ripple.value += dt * 58; if (mc.wave.ripple.value > 170) mc.wave.ripple.value = -100; }
+  moveCamera(dt);
+  moveGround();
+  let budget = 6;
+  for (const key of dirty) { mesh(key); dirty.delete(key); if (!--budget) break; }
+  sky.position.copy(camera.position);
+  clouds.position.x = (time * 0.7) % 234;
+  const ahead = camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(16), px = 76 / 2048 * 8;
+  const middle = camera.position.clone().add(ahead); middle.y = 0;
+  middle.x = Math.round(middle.x / px) * px; middle.z = Math.round(middle.z / px) * px;
+  sun.target.position.copy(middle); sun.position.copy(middle).addScaledVector(sunWay, 95);
+  moveBits(dt);
+  for (const f of frames) f(dt, time);
+  renderer.render(scene, camera);
+}
+
+export function startWorld() {
+  mc.whenChanged(remeshAll, () => {});
+  buildGround();
+  paintSky(1);
+  requestAnimationFrame(frame);
+}
+export const rebuildGround = buildGround;
+
+const caster = new THREE.Raycaster();
+export function rayAt(x, y) {
+  const r = canvas.getBoundingClientRect();
+  camera.updateMatrixWorld();
+  caster.setFromCamera(new THREE.Vector2((x - r.x) / r.width * 2 - 1, 1 - (y - r.y) / r.height * 2), camera);
+  return caster;
+}
+export function toScreen(point) {
+  const p = point.clone().project(camera);
+  return { x: (p.x + 1) / 2 * canvas.clientWidth, y: (1 - p.y) / 2 * canvas.clientHeight, behind: p.z > 1 };
+}

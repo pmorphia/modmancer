@@ -1,0 +1,87 @@
+# The scene as Flywheel: what lib/scene.fw writes, and how a project takes it in.
+import fs
+import json
+import os
+import testing
+import "../lib/project.fw"
+import "../lib/scene.fw"
+
+var root = fs.join(fs.temp_dir(), "modmancer-test-{os.pid()}")
+
+function make(map<string, string> files) returns void
+    if fs.exists(root) do
+        fs.remove_all(root)
+    end
+    for name, text in files do
+        fs.mkdir(fs.dirname(fs.join(root, name)))
+        fs.write(fs.join(root, name), text)
+    end
+end
+
+const string JAR = "About it.\n\n# Jar\n\n> id = demo\n\n# Flint\n\nWho.\n\n> authors = Me\n"
+
+function test_jar_keeps_its_words()
+    make({"jar.cw": JAR})
+    project.change(root, "Flint", "main", "modmancer_scene.fw")
+    project.change(root, "Jar", "id", "other")
+    testing.assert_equal(project.setting(root, "Flint", "main"), "modmancer_scene.fw")
+    testing.assert_equal(project.setting(root, "Flint", "authors"), "Me")
+    testing.assert_equal(project.id(root), "other")
+    testing.assert(fs.read(fs.join(root, "jar.cw")).starts_with("About it.\n"))
+    testing.assert(fs.read(fs.join(root, "jar.cw")).contains("Who."))
+end
+
+function test_main_file_of_an_adopted_project()
+    make({"jar.cw": JAR + "\n> main = modmancer_scene.fw\n", "start.fw": "", "modmancer/project.json": "{{\"main\": \"start.fw\"}}"})
+    testing.assert_equal(project.main_file(root), "start.fw")
+end
+
+function test_functions_that_can_be_called()
+    make({"jar.cw": JAR, "demo.fw": "function a(int x) returns void\nend\nprivate function b()\nend\n", "scripts/s.fw": "function c()\nend\n", "tests.fw": "function test_d()\nend\n"})
+    string[] names = []
+    for f in project.functions(root) do
+        names.push(f.module + "." + f.name)
+    end
+    names.sort()
+    testing.assert_equal(names.join(" "), "demo.a scripts/s.c")
+end
+
+function test_literals()
+    testing.assert_equal(scene.literal("a \"b\" {{c}} \\ \n"), "\"a \\\"b\\\" {{{{c}}}} \\\\ \\n\"")
+end
+
+# Each box is `x0 y0 z0 x1 y1 z1 state`, or shorter; what matters is that a full cuboid is one.
+function test_blocks_are_merged()
+    string[] numbers = []
+    for x in 0..<4 do
+        for y in 0..<3 do
+            for z in 0..<5 do
+                numbers.push("{x},{y},{z},0")
+            end
+        end
+    end
+    var one = scene.boxes(json.parse("[" + numbers.join(",") + "]"))
+    var two = scene.boxes(json.parse("[" + numbers.join(",") + ",9,0,9,0]"))
+    testing.assert(one.length < 40, one)
+    testing.assert(two.length > one.length and two.length < 80, two)
+end
+
+function empty(string links) returns json.value
+    return json.parse("{{\"origin\":{{\"mode\":\"ground\",\"x\":0,\"y\":0,\"z\":0}},\"components\":[{{\"id\":\"c1\",\"type\":\"zone\",\"name\":\"Gate\",\"pos\":[0.5,0,0.5],\"yaw\":0,\"props\":{{}}}}]," +
+        "\"links\":[{links}],\"palette\":[],\"blocks\":[],\"content\":[{{\"kind\":\"item\",\"name\":\"gem\",\"stack\":16}}]}}")
+end
+
+function test_a_wire_to_a_function()
+    make({"jar.cw": JAR, "demo.fw": "", "scripts/hi.fw": "import flint\nfunction hello(flint.Player player, int x, double y, string who, bool b) returns void\nend\n"})
+    var made = scene.generate(root, empty("{{\"from\":\"c1\",\"event\":\"enter\",\"to\":\"\",\"action\":\"scripts/hi.hello\"}}"))
+    testing.assert(made.problems.length == 0)
+    testing.assert(made.code.contains("hello(player, x, double(y), who, false)"), made.code)
+    testing.assert(made.content.contains("flint.item(\"gem\", 16)"))
+end
+
+function test_a_function_that_is_gone()
+    make({"jar.cw": JAR, "demo.fw": ""})
+    var made = scene.generate(root, empty("{{\"from\":\"c1\",\"event\":\"enter\",\"to\":\"\",\"action\":\"scripts/hi.hello\"}}"))
+    testing.assert(made.problems.length == 1)
+    testing.assert_equal(made.problems[0].part, "c1")
+end

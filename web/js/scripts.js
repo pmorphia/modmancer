@@ -1,0 +1,254 @@
+// Scripts made of blocks. The blocks for Flint's functions come from Flint's own reference, so
+// a new version of Flint brings its new functions along.
+import { app, api, $, h, icon, on, emit, toast, ask, confirm, debounce, animate, cascade, menu, pretty, blip } from "./util.js";
+import * as mc from "./mc.js";
+import { choose as choosePicture } from "./panels.js";
+import { TYPES } from "./components.js";
+import { save as saveScene } from "./editor.js";
+import { codeEditor } from "./code.js";
+import { generate, EVENTS, SIGNATURES, ARGS } from "./generate.js";
+
+const view = $("#view-scripts");
+let workspace = null, open = null, code = null, functions = null, toolbox, loading = false;
+
+const CHECKS = { int: "Number", double: "Number", string: "String", bool: "Boolean", Player: ["Player", "Entity"], Entity: ["Entity", "Player"], Place: ["Place"], World: ["World"], Stack: ["Stack"], Menu: ["Menu"] };
+const OUTPUT = { int: "Number", double: "Number", string: "String", bool: "Boolean", Player: "Player", Entity: "Entity", Place: "Place", World: "World", Stack: "Stack", Menu: "Menu" };
+const COLORS = { When: "#c2622f", Do: "#b88a1b", Values: "#3e8272", "Remember": "#a24c63", Scene: "#2f8d7a", "Commands and keys": "#7a6a52", Messages: "#3b7ea3", Players: "#5a72b5", "Items and inventories": "#8a6a2c", Menus: "#7b5ea0", "Entities (players too)": "#a3503a", "Worlds and blocks": "#4f8a41", "Saved values and settings": "#a24c63", Text: "#5d7f33", "Server and utilities": "#6a7378", "Events and time": "#c2622f" };
+// How a function reads as a block; the others show their name and parameters.
+const SAY = {
+  tell: "tell %player %message", broadcast: "tell everyone %message", actionbar: "above the hotbar of %player show %message", title: "show %player the title %title and %subtitle for %seconds s", sidebar: "list for %player titled %title with %lines", bossbar: "bar for %player named %name text %text filled %filled %color", remove_bossbar: "remove the bar %name from %player", hud: "on the screen of %player put %text at %x %y named %name",
+  run: "run the game command %command", run_as: "as %player run %command", kick: "disconnect %player because %reason", gamemode: "game mode of %player", set_gamemode: "set %player to %mode mode", food: "hunger of %player", set_food: "set hunger of %player to %food", level: "level of %player", add_levels: "give %player %levels levels", add_xp: "give %player %points experience", allow_flight: "let %player fly %allowed", play_sound: "play %sound to %player loud %volume pitch %pitch", is_op: "%player is an operator", uuid: "id of %player", player: "player named %name", player_count: "players online", player_at: "player number %index", is_online: "%name is online", each_player: "for every player call %handler with %data", ping: "delay of %player",
+  stack: "%count × %item", give: "give %player %count × %item", give_stack: "give %player %stack", count_item: "how many %item %player has", take: "take %count × %item from %player", clear_inventory: "empty the inventory of %player", held: "what %player holds", item_id: "kind of %stack", count: "how many in %stack", set_count: "make %stack be %count", rename: "name %stack %name", set_lore: "write under %stack %lines", set_glint: "make %stack shine %shine",
+  menu: "menu titled %title with %rows rows", button: "in %menu slot %slot put %stack calls %handler with %data", open: "show %player %menu", close: "close the menu of %player", name: "name of %entity", kind: "kind of %entity", same: "%a is %b", is_player: "%entity is a player", as_player: "%entity as a player", x: "x of %entity", y: "y of %entity", z: "z of %entity", yaw: "direction of %entity", pitch: "how far down %entity looks", distance: "distance from %a to %b", world: "world of %entity", place_of: "place of %entity", teleport: "move %entity to x %x y %y z %z", teleport_to: "move %entity to %place", launch: "throw %entity east %x up %y south %z", dash: "dash %entity forward %speed up %up", health: "health of %entity", max_health: "most health of %entity", set_health: "set health of %entity to %health", heal: "heal %entity", damage: "hurt %entity by %amount", kill: "kill %entity", remove: "remove %entity", burn: "burn %entity for %seconds s", effect: "give %entity the effect %effect for %seconds s level %level", has_effect: "%entity has the effect %effect", clear_effects: "clear effects of %entity", set_glowing: "make %entity glow %glowing", set_name: "name %entity %name", is_sneaking: "%entity sneaks", is_sprinting: "%entity sprints", is_on_ground: "%entity is on the ground", sees_block: "%entity sees a block within %reach", looking_at: "where %entity looks within %reach", each_near: "for creatures within %radius of %entity call %handler with %data",
+  overworld: "the overworld", world_named: "world called %name", world_id: "id of %world", place: "place in %world at x %x y %y z %z", offset: "%place moved east %x up %y south %z", surface: "ground above %place", place_x: "x of %place", place_y: "y of %place", place_z: "z of %place", place_world: "world of %place", block_at: "block at %place", set_block: "put %block at %place", break_block: "break the block at %place drops %drops", fill: "fill from %from to %to with %block", spawn: "spawn %kind at %place", drop: "drop %stack at %place", explode: "explode at %place power %power breaks blocks %breaks", lightning: "lightning at %place", particles: "%count × %particle at %place spread %spread", sound: "play %sound at %place loud %volume pitch %pitch", time: "time in %world", set_time: "set time in %world to %time", is_raining: "it rains in %world", set_weather: "make weather in %world %weather", seed: "seed of %world",
+  random_int: "random whole number %low to %high", random_number: "random number %low to %high", chance: "chance of %chance out of 1", pick: "one of %choices at random", pretty: "%id as people read it", log: "write in the log %message", warn: "warn in the log %message", ready: "%player may do %name again, every %seconds s", tick: "ticks since the start",
+};
+const CHOICES = { mode: ["survival", "creative", "adventure", "spectator"], weather: ["clear", "rain", "thunder"], color: ["purple", "pink", "blue", "red", "green", "yellow", "white"] };
+const PICKS = { item: "item", block: "block", effect: "effect", particle: "particle", sound: "sound", kind: "mob" };
+const FIRST = { item: "diamond", block: "stone", effect: "speed", particle: "flame", sound: "entity.experience_orb.pickup", mob: "zombie" };
+const SKIP = new Set(["on", "after", "every", "cancel", "command", "key", "item", "food_item", "tool", "block", "when_used", "stop_server", "is_development"]);
+
+function readApi(text) {
+  const found = new Map(), groups = new Map();
+  let group = "";
+  for (const piece of text.split(/^(?=##+ )/m)) {
+    const head = piece.match(/^(##+) (.*)/);
+    if (!head) continue;
+    if (head[1] === "##") { group = head[2].trim(); continue; }
+    const m = piece.match(/```flywheel\n(\w+)\((.*?)\)(?: returns (\w+))?\n```\s*([\s\S]*)/);
+    if (!m || SKIP.has(m[1]) || group === "Tests" || /setting_/.test(m[1])) continue;
+    const params = m[2] ? m[2].split(/,\s*(?=[A-Za-z]+ \w+)/).map((p) => { const q = p.match(/^(\w+) (\w+)(?: = (.*))?$/); return { type: q[1], name: q[2], value: q[3], handler: q[2] === "handler", choices: CHOICES[q[2]] }; }) : [];
+    const f = { name: m[1], params, returns: m[3], doc: m[4].replace(/`/g, "").replace(/\s+/g, " ").trim(), group };
+    found.set("flint_" + f.name, f);
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push("flint_" + f.name);
+  }
+  return { found, groups };
+}
+
+const shadow = (type, fields) => ({ shadow: { type, fields } });
+function shadowOf(p, f) {
+  if (PICKS[p.name] && p.type === "string" && !["kind"].includes(p.name) || (p.name === "kind" && f.name === "spawn")) return shadow("m_pick", { V: FIRST[PICKS[p.name]], K: PICKS[p.name] });
+  const given = p.value && p.value !== "null" ? p.value.replace(/^"|"$/g, "") : "";
+  if (p.type === "string") return shadow("m_text", { T: given || { message: "Hello!", title: "Hello!", lines: "one\\ntwo", name: f.name === "world_named" ? "overworld" : "name", time: "day", choices: "red|green|blue", command: "say hello" }[p.name] || "" });
+  if (p.type === "bool") return shadow("m_bool", { B: given || "true" });
+  if (p.type === "int" || p.type === "double") return shadow("m_number", { N: Number(given || { amount: 4, seconds: 3, radius: 10, high: 6, low: 1, chance: 0.5, rows: 3, speed: 1.5, levels: 1, points: 10, health: 20, food: 20, filled: 1 }[p.name] || 0) });
+  return null;
+}
+
+function define(B) {
+  // A field that opens the picker with pictures.
+  class Pick extends B.Field {
+    constructor(value) { super(value ?? "stone"); this.SERIALIZABLE = true; this.EDITABLE = true; this.CURSOR = "pointer"; }
+    static fromJson(o) { return new Pick(o.value); }
+    getText_() { const k = this.getSourceBlock()?.getFieldValue("K"); return k === "sound" ? String(this.getValue()) : mc.nameOf(String(this.getValue())); }
+    showEditor_() { const r = this.getSvgRoot().getBoundingClientRect(); choosePicture(this.getSourceBlock().getFieldValue("K") || this.kind || "item", r.x, r.bottom + 6, (v) => this.setValue(v)); }
+  }
+  class PickItem extends Pick { constructor(v) { super(v); this.kind = "item"; } static fromJson(o) { return new PickItem(o.value); } }
+  class Hidden extends B.FieldLabelSerializable { constructor(v) { super(v); this.SERIALIZABLE = true; } static fromJson(o) { return new Hidden(o.text); } initView() { super.initView(); } getText() { return ""; } }
+  B.fieldRegistry.register("m_pick", Pick); B.fieldRegistry.register("m_pick_item", PickItem); B.fieldRegistry.register("m_hidden", Hidden);
+
+  const value = (name, check) => ({ type: "input_value", name, check }), drop = (name, options) => ({ type: "field_dropdown", name, options }), doing = { type: "input_statement", name: "DO" };
+  const hat = (type, message0, args0, tooltip) => ({ type, message0, args0, message1: "%1", args1: [doing], style: "s_When", tooltip });
+  const step = (type, message0, args0, group, more = {}) => ({ type, message0, args0, previousStatement: null, nextStatement: null, inputsInline: true, style: "s_" + group, ...more });
+  const out = (type, message0, args0, output, group, more = {}) => ({ type, message0, args0, output, inputsInline: true, style: "s_" + group, ...more });
+  const kept = (name, type) => ({ type: "field_variable", name, variable: { Number: "score", String: "word", Boolean: "open" }[type], variableTypes: [type], defaultType: type });
+  B.defineBlocksWithJsonArray([
+    hat("m_event", "when %1", [drop("E", Object.entries(EVENTS).map(([k, e]) => [e[0], k]))]),
+    { type: "m_function", message0: "function %1 gets %2", args0: [{ type: "field_input", name: "NAME", text: "my_function" }, drop("S", Object.entries(SIGNATURES).map(([k, s]) => [s[0], k]))], message1: "%1", args1: [doing], style: "s_Scene", tooltip: "Components in the scene can call this. Connect one to it with a wire, or drag it into the world." },
+    hat("m_command", "when a player types / %1 only operators %2", [{ type: "field_input", name: "U", text: "gift <who:player> <amount:int>" }, { type: "field_checkbox", name: "OP", checked: false }], "Parts in < > are what the player fills in: a name, a colon, and int, number, bool, word, text, player, item, block, or place. Read them with “part”."),
+    hat("m_key", "when a player presses %1", [{ type: "field_input", name: "K", text: "r" }]), hat("m_every", "every %1 seconds", [{ type: "field_number", name: "N", value: 5, min: 0.05 }]), hat("m_used", "when a player right-clicks with %1", [{ type: "m_pick_item", name: "I", value: "stick" }]),
+    { ...step("m_if", "if %1", [value("C", "Boolean")], "Do"), message1: "%1", args1: [doing] }, { ...step("m_if_else", "if %1", [value("C", "Boolean")], "Do"), message1: "%1", args1: [doing], message2: "otherwise", message3: "%1", args3: [{ type: "input_statement", name: "ELSE" }] },
+    { ...step("m_repeat", "repeat %1 times", [value("N", "Number")], "Do"), message1: "%1", args1: [doing] }, { ...step("m_each_player", "for every player", [], "Do"), message1: "%1", args1: [doing] },
+    { ...step("m_wait", "after %1 seconds", [value("S", "Number")], "Do"), message1: "%1", args1: [doing], tooltip: "What is inside happens later; what is below happens at once." },
+    { type: "m_cancel", message0: "stop it from happening", previousStatement: null, style: "s_Do" }, step("m_call", "call %1", [{ type: "input_dummy", name: "X" }], "Scene", { extensions: ["m_functions"] }),
+    step("m_signal", "tell %1", [{ type: "input_dummy", name: "X" }], "Scene", { extensions: ["m_components"] }),
+    out("m_number", "%1", [{ type: "field_number", name: "N", value: 0 }], "Number", "Values"), out("m_text", "“%1”", [{ type: "field_input", name: "T", text: "" }], "String", "Text"), out("m_pick", "%1%2", [{ type: "m_pick", name: "V", value: "stone" }, { type: "m_hidden", name: "K", text: "item" }], "String", "Worlds and blocks"),
+    out("m_bool", "%1", [drop("B", [["yes", "true"], ["no", "false"]])], "Boolean", "Values"), out("m_arg", "%1", [drop("A", Object.entries(ARGS).map(([k, a]) => [a[0], k]))], null, "When", { extensions: ["m_arg_type"] }), out("m_command_arg", "part %1", [{ type: "field_input", name: "A", text: "amount" }], null, "When"),
+    out("m_math", "%1 %2 %3", [value("A", "Number"), drop("O", [["+", "+"], ["−", "-"], ["×", "*"], ["÷", "/"], ["remainder of ÷", "%"]]), value("B", "Number")], "Number", "Values"), out("m_round", "round %1", [value("A", "Number")], "Number", "Values"),
+    out("m_compare", "%1 %2 %3", [value("A"), drop("O", [["=", "=="], ["≠", "!="], ["<", "<"], ["≤", "<="], [">", ">"], ["≥", ">="]]), value("B")], "Boolean", "Values"), out("m_logic", "%1 %2 %3", [value("A", "Boolean"), drop("O", [["and", "and"], ["or", "or"]]), value("B", "Boolean")], "Boolean", "Values"), out("m_not", "not %1", [value("A", "Boolean")], "Boolean", "Values"),
+    out("m_join", "join %1 %2", [value("A"), value("B")], "String", "Text"),
+    ...[["number", "Number"], ["text", "String"], ["bool", "Boolean"]].flatMap(([n, t]) => [out("m_get_" + n, "%1", [kept("V", t)], t, "Remember"), step("m_set_" + n, "set %1 to %2", [kept("V", t), value("A", t)], "Remember")]), step("m_change", "add %2 to %1", [kept("V", "Number"), value("A", "Number")], "Remember"),
+    out("m_saved", "saved %1 of %2", [{ type: "field_input", name: "K", text: "coins" }, value("P", CHECKS.Player)], "Number", "Remember", { tooltip: "A number kept for each player, also when the game is closed." }), step("m_save", "set saved %1 of %2 to %3", [{ type: "field_input", name: "K", text: "coins" }, value("P", CHECKS.Player), value("A", "Number")], "Remember"), step("m_add", "add %3 to saved %1 of %2", [{ type: "field_input", name: "K", text: "coins" }, value("P", CHECKS.Player), value("A", "Number")], "Remember"),
+  ]);
+  const names = () => { const l = (workspace?.getBlocksByType("m_function") || []).map((b) => b.getFieldValue("NAME")); return l.length ? l.map((n) => [n, n]) : [["no function yet", ""]]; };
+  const free = (options) => function () { const list = options(), now = this?.getValue?.(); if (now && !list.some((o) => o[1] === now)) list.push([now + " (gone)", now]); return list; };
+  B.Extensions.register("m_functions", function () { this.getInput("X").appendField(new B.FieldDropdown(free(names)), "F"); });
+  B.Extensions.register("m_components", function () { this.getInput("X").appendField(new B.FieldDropdown(free(() => { const l = (app.scene?.components || []).flatMap((c) => Object.entries(TYPES[c.type].in).map(([a, t]) => [`${c.name}: ${t}`, `${c.id}.${a}`])); return l.length ? l : [["no component to tell", ""]]; })), "C"); });
+  B.Extensions.register("m_arg_type", function () { const fix = (a) => { this.setOutput(true, OUTPUT[ARGS[a][1]]); }; this.getField("A").setValidator((v) => { fix(v); return v; }); fix(this.getFieldValue("A")); });
+
+  const list = [];
+  for (const [type, f] of functions.found) {
+    let words = SAY[f.name];
+    if (!words || f.params.some((p) => !words.includes("%" + p.name))) words = pretty(f.name).toLowerCase() + f.params.map((p) => ` ${p.name} %${p.name}`).join("");
+    const order = [...words.matchAll(/%(\w+)/g)].map((m) => f.params.find((p) => p.name === m[1])).filter(Boolean);
+    let i = 0;
+    const message0 = words.replace(/%(\w+)/g, () => `%${++i}`);
+    const args0 = order.map((p) => p.handler ? { type: "input_dummy", name: "H" } : p.choices ? drop(p.name, p.choices.map((c) => [c, c])) : value(p.name, p.type === "string" ? null : CHECKS[p.type]));
+    const d = { type, message0, args0, inputsInline: true, style: "s_" + f.group, tooltip: f.doc };
+    if (f.returns) d.output = OUTPUT[f.returns]; else d.previousStatement = d.nextStatement = null;
+    if (order.some((p) => p.handler)) B.Extensions.isRegistered?.("m_handler") || B.Extensions.register("m_handler", function () { this.getInput("H").appendField(new B.FieldDropdown(free(names)), "handler"); });
+    if (order.some((p) => p.handler)) d.extensions = ["m_handler"];
+    list.push(d);
+  }
+  B.defineBlocksWithJsonArray(list);
+
+  const auto = (type) => { const f = functions.found.get(type), inputs = {}; for (const p of f.params) if (!p.handler && !p.choices) { const s = shadowOf(p, f); if (s) inputs[p.name] = s; } return { kind: "block", type, inputs }; };
+  const block = (type, inputs = {}, fields) => ({ kind: "block", type, inputs, fields }), number = (N) => shadow("m_number", { N }), words = (T) => shadow("m_text", { T });
+  const category = (name, contents, more) => ({ kind: "category", name, colour: COLORS[name] || "#777", contents, ...more });
+  const rest = (group, without = []) => (functions.groups.get(group) || []).filter((t) => !without.includes(t)).map(auto);
+  toolbox = { kind: "categoryToolbox", contents: [
+    category("When", [block("m_event"), block("m_function"), block("m_command"), block("m_key"), block("m_every"), block("m_used"), ...["player", "entity", "place", "block", "message", "amount", "cause", "stack", "x"].map((A) => block("m_arg", {}, { A })), block("m_command_arg")]),
+    category("Do", [block("m_if"), block("m_if_else"), block("m_wait", { S: number(2) }), block("m_repeat", { N: number(3) }), block("m_each_player"), block("m_cancel"), ...rest("Events and time")]),
+    category("Scene", [block("m_function"), block("m_signal"), block("m_call")]),
+    category("Values", [block("m_number"), block("m_bool"), block("m_math", { A: number(1), B: number(1) }), block("m_round"), block("m_compare", { A: number(1), B: number(1) }), block("m_logic"), block("m_not"), ...["flint_random_int", "flint_random_number", "flint_chance"].filter((t) => functions.found.has(t)).map(auto)]),
+    category("Remember", undefined, { custom: "M_REMEMBER" }), { kind: "sep" },
+    category("Messages", rest("Messages")), category("Players", rest("Players")), { ...category("Creatures", rest("Entities (players too)")), colour: COLORS["Entities (players too)"] }, { ...category("World", rest("Worlds and blocks")), colour: COLORS["Worlds and blocks"] },
+    { ...category("Items", [...["item", "block", "mob"].map((K) => block("m_pick", {}, { V: FIRST[K], K })), ...rest("Items and inventories")]), colour: COLORS["Items and inventories"] }, category("Menus", rest("Menus")), category("Text", [block("m_text"), block("m_join", { A: words("Hello "), B: words("you") }), ...rest("Text")]),
+    { ...category("Game", [...rest("Commands and keys"), ...rest("Server and utilities", ["flint_random_int", "flint_random_number", "flint_chance"])]), colour: COLORS["Server and utilities"] },
+  ] };
+}
+const remember = (ws) => {
+  const out = [];
+  for (const [type, n, label, start] of [["Number", "number", "number", { type: "m_number", fields: { N: 0 } }], ["String", "text", "text", { type: "m_text", fields: { T: "" } }], ["Boolean", "bool", "yes or no", { type: "m_bool", fields: { B: "true" } }]]) {
+    out.push({ kind: "button", text: `New ${label}…`, callbackkey: "new_" + type });
+    const all = ws.getVariableMap().getVariablesOfType(type);
+    if (all.length) { const fields = { V: { id: all.at(-1).getId() } }; out.push({ kind: "block", type: "m_set_" + n, fields, inputs: { A: { shadow: start } } }); if (n === "number") out.push({ kind: "block", type: "m_change", fields, inputs: { A: shadow("m_number", { N: 1 }) } }); for (const v of all) out.push({ kind: "block", type: "m_get_" + n, fields: { V: { id: v.getId() } } }); }
+  }
+  return [...out, { kind: "label", text: "Kept for each player, also when the game closes" }, { kind: "block", type: "m_saved" }, { kind: "block", type: "m_add", inputs: { A: shadow("m_number", { N: 1 }) } }, { kind: "block", type: "m_save", inputs: { A: shadow("m_number", { N: 0 }) } }];
+};
+
+function theme(B) {
+  const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  return B.Theme.defineTheme("modmancer-" + document.documentElement.dataset.theme, {
+    name: "modmancer-" + document.documentElement.dataset.theme, base: B.Themes.Zelos, startHats: true,
+    blockStyles: Object.fromEntries(Object.entries(COLORS).map(([k, c]) => ["s_" + k, { colourPrimary: c, colourSecondary: B.utils.colour.blend("#ffffff", c, 0.25), colourTertiary: B.utils.colour.blend("#000000", c, 0.28) }])),
+    componentStyles: { workspaceBackgroundColour: css("--bg"), toolboxBackgroundColour: css("--panel"), toolboxForegroundColour: css("--ink"), flyoutBackgroundColour: css("--panel"), flyoutForegroundColour: css("--ink"), flyoutOpacity: 0.97, scrollbarColour: css("--line"), insertionMarkerColour: css("--accent"), insertionMarkerOpacity: 0.5, cursorColour: css("--accent") },
+    fontStyle: { family: "Hanken, sans-serif", weight: "600", size: 11.5 },
+  });
+}
+
+// The page ---------------------------------------------------------------------------------
+
+const STARTERS = {
+  hello: ["Greets the player", { blocks: { languageVersion: 0, blocks: [{ type: "m_function", x: 60, y: 50, fields: { NAME: "NAME", S: "full" }, inputs: { DO: { block: { type: "flint_title", inputs: { title: { shadow: { type: "m_text", fields: { T: "&6Hello!" } } }, subtitle: { shadow: { type: "m_text", fields: { T: "" } } }, seconds: { shadow: { type: "m_number", fields: { N: 3 } } } }, next: { block: { type: "flint_give", inputs: { count: { shadow: { type: "m_number", fields: { N: 1 } } }, item: { shadow: { type: "m_pick", fields: { V: "diamond", K: "item" } } } } } } } } } }] } }],
+  empty: ["Nothing", {}],
+};
+export async function newScript() {
+  const taken = new Set([...Object.keys(app.project.scripts), ...app.project.files.filter((f) => f.startsWith("scripts/")).map((f) => f.slice(8, -3))]);
+  let suggestion = "greeting", i = 2; while (taken.has(suggestion)) suggestion = "script_" + i++;
+  const v = await ask("New script", [{ key: "name", label: "Name", value: suggestion, check: (n) => !/^[a-z][a-z0-9_]*$/.test(n) ? "Use a-z, 0-9, and _, and start with a letter" : taken.has(n) ? "There is a script with this name" : "" }, { key: "from", label: "Starts with", value: "hello", options: Object.entries(STARTERS).map(([k, s]) => [k, s[0]]) }], "Make it");
+  if (!v) return;
+  app.project.scripts[v.name] = JSON.parse(JSON.stringify(STARTERS[v.from][1]).replace('"NAME":"NAME"', `"NAME":"${v.name === "hello" ? "say_hello" : v.name + "_hello"}"`));
+  openScript(v.name);
+  await store.now();
+  emit("script-made", v.name);
+}
+
+const store = debounce(async () => {
+  if (!open || !workspace) return;
+  const name = open, blocks = Blockly.serialization.workspaces.save(workspace), made = generate(workspace, name, functions.found);
+  app.project.scripts[name] = blocks;
+  try {
+    await api("script/save", { name, blocks: JSON.stringify(blocks), code: made.code });
+    await emitListing(); saveScene();
+  } catch (e) { toast(e.message, "bad"); }
+}, 700);
+async function emitListing() { Object.assign(app.project, await api("project/listing")); emit("listing"); }
+on("before-run", () => store.waiting() && store.now());
+
+function show() {
+  if (!workspace || !open) return;
+  const { code: text, problems } = generate(workspace, open, functions.found);
+  code.set(text);
+  const by = new Map();
+  for (const p of problems) by.set(p.id, [...(by.get(p.id) || []), p.text]);
+  for (const b of workspace.getAllBlocks(false)) b.setWarningText(by.has(b.id) ? by.get(b.id).join("\n") : null);
+  $("#script-problems").textContent = problems.length ? problems[0].text + (problems.length > 1 ? `, and ${problems.length - 1} more` : "") : "";
+}
+
+function drawList() {
+  const names = Object.keys(app.project.scripts).sort(), written = app.project.files.filter((f) => /^scripts\/.*\.fw$/.test(f) && !app.project.scripts[f.slice(8, -3)]);
+  $("#script-list").replaceChildren(
+    h("h3", "Scripts", h("button", { title: "New script", "aria-label": "New script", onclick: newScript }, icon("plus"))),
+    ...names.map((n) => h("button.item", { "aria-current": n === open, onclick: () => openScript(n), oncontextmenu: (e) => { e.preventDefault(); menu(e.clientX, e.clientY, [["Go on as text", () => toText(n), "code"], ["Delete", () => removeScript(n), "trash"]], n); } }, icon("scripts"), h("span", n))),
+    ...(written.length ? [h("h3", "Written by hand"), ...written.map((f) => h("button.item", { onclick: () => emit("go", "resources", f) }, icon("code"), h("span", f.slice(8, -3))))] : []));
+}
+async function toText(name) {
+  if (!await confirm("Go on as text?", `${name} becomes an ordinary Flywheel file that you write by hand. Its blocks are thrown away.`, "Use text")) return;
+  if (store.waiting()) await store.now();
+  await api("file/delete", { path: `modmancer/scripts/${name}.json` });
+  delete app.project.scripts[name];
+  if (open === name) open = null;
+  const path = `scripts/${name}.fw`, { text } = await api("file/read", { path });
+  await api("file/write", { path, text: text.replace(/^# Written by Modmancer.*\n/, "") });
+  await emitListing(); draw(); emit("go", "resources", path);
+}
+async function removeScript(name) {
+  if (!await confirm(`Delete ${name}?`, "Its blocks and functions are gone for good. Wires to them stop working.", "Delete it")) return;
+  if (open === name) { open = null; store.waiting() && await store.now(); }
+  delete app.project.scripts[name];
+  await api("script/delete", { name });
+  await emitListing(); saveScene(); draw();
+}
+
+export function openScript(name) {
+  if (store.waiting() && open) store.now();
+  open = name;
+  draw();
+}
+export async function draw() {
+  if (!functions) { functions = readApi((await api("api")).text); define(Blockly); }
+  if (!$("#script-list")) {
+    code = codeEditor("", { readOnly: true });
+    view.replaceChildren(h("div.split", h("div.list", { id: "script-list" }), h("div", { id: "workbench" }, h("div", { id: "blockly" }, h("div", { id: "blocks" })), h("div", { id: "code" }, h("header", "Flywheel", h("small", "what the blocks say")), code.host, h("div.warning", { id: "script-problems", style: { padding: "0 13px 12px" } })))));
+    workspace = Blockly.inject("blocks", { toolbox, renderer: "zelos", media: "vendor/blockly-media/", theme: theme(Blockly), sounds: false, trashcan: false, grid: { spacing: 32, length: 2, colour: "#8887", snap: true }, zoom: { wheel: true, controls: false, startScale: 0.85, minScale: 0.35, maxScale: 2 }, move: { wheel: false, drag: true, scrollbars: true } });
+    workspace.registerToolboxCategoryCallback("M_REMEMBER", remember);
+    for (const t of ["Number", "String", "Boolean"]) workspace.registerButtonCallback("new_" + t, async () => { const v = await ask("Remember something", [{ key: "name", label: "Name", value: "", check: (n) => n.trim() ? "" : "Give it a name" }], "Make it"); if (v) { workspace.getVariableMap().createVariable(v.name.trim(), t); workspace.refreshToolboxSelection(); } });
+    workspace.addChangeListener((e) => {
+      if (loading || e.isUiEvent) { if (e.type === Blockly.Events.BLOCK_DRAG && !loading) blip(e.isStart ? "tick" : "place", 1.4); return; }
+      if (workspace.isDragging()) return;
+      show(); store();
+    });
+    // Names of functions and parts of the workspace must stay names.
+    const field = Blockly.Blocks.m_function.init;
+    Blockly.Blocks.m_function.init = function () { field.call(this); this.getField("NAME").setValidator((v) => v.toLowerCase().trim().replace(/[^a-z0-9_]+/g, "_").replace(/^[^a-z]+/, "") || null); };
+  }
+  if (!open || !app.project.scripts[open]) open = Object.keys(app.project.scripts).sort()[0] || null;
+  drawList();
+  $("#workbench").style.visibility = open ? "" : "hidden";
+  $("#no-script")?.remove();
+  if (!open) { view.firstChild.append(h("div.empty", { id: "no-script", style: { position: "absolute", left: "224px", right: 0, top: "30%" } }, h("h2", { style: { fontSize: "38px", color: "var(--ink)" } }, "Teach your scene new tricks"), h("p", "A script is made of blocks that snap together. Components call its functions."), h("button.solid", { onclick: newScript }, icon("plus"), "New script"))); return; }
+  loading = true;
+  Blockly.svgResize(workspace);
+  if (workspace.shown !== open + app.project.root) {
+    Blockly.Events.disable();
+    try { workspace.clear(); Blockly.serialization.workspaces.load(app.project.scripts[open] || {}, workspace); } catch (e) { toast("This script cannot be read: " + e.message, "bad"); } finally { Blockly.Events.enable(); }
+    workspace.shown = open + app.project.root; workspace.clearUndo(); workspace.scrollCenter();
+    document.querySelectorAll("#blocks .blocklyBlockCanvas > .blocklyDraggable").forEach((e, i) => animate(e.firstElementChild, [{ opacity: 0 }, { opacity: 1 }], { delay: i * 50, duration: 260, easing: "ease-out", fill: "backwards" }));
+  }
+  loading = false;
+  show();
+}
+on("theme", () => { workspace?.setTheme(theme(Blockly)); });
+on("listing", () => $("#script-list") && drawList());

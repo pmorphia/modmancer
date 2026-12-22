@@ -1,0 +1,5 @@
+# The modmancer command (`pulley install polymorphia.modmancer`):
+#   modmancer [desktop|serve] [PROJECT] [--port N] [--host H] [--no-open]
+import modmancer
+import os
+return modmancer.main(os.args())

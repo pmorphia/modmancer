@@ -1,0 +1,151 @@
+# A Flint project as Modmancer sees it: its settings, files, functions, pictures, and sounds.
+import fs
+import json
+import regex
+
+const string[] SKIPPED = ["build", "node_modules", "__pycache__"]
+const string SCENE = "modmancer_scene.fw"
+
+class Entry
+    string name
+    map<string, string> values
+end
+
+# Sections of a Cogwheel file, as Flint reads jar.cw: `# Section` and `> key = value`.
+function sections(string path) returns Entry[]
+    Entry[] found = []
+    if not fs.exists(path) do
+        return found
+    end
+    for line in fs.read(path).lines() do
+        if line.starts_with("#") and line.contains(" ") do
+            found.push(Entry(line.slice(line.find(" ")).trim(), {}))
+        else if line.starts_with(">") and line.contains("=") and found.length > 0 do
+            var at = line.find("=")
+            found[found.length - 1].values[line.slice(1, at).trim()] = line.slice(at + 1).trim()
+        end
+    end
+    return found
+end
+
+function setting(string root, string section, string key, string fallback = "") returns string
+    for s in sections(fs.join(root, "jar.cw")) do
+        if s.name == section and key in s.values do
+            return s.values[key]
+        end
+    end
+    return fallback
+end
+
+# Changes one entry of jar.cw and leaves the rest of the file as its author wrote it.
+function change(string root, string section, string key, string value) returns void
+    var path = fs.join(root, "jar.cw")
+    var entry = "> {key} = {value.replace("\n", " ").trim()}"
+    string[] lines = fs.read(path).trim_end().split("\n")
+    string[] out = []
+    bool inside = false
+    bool done = false
+    int last = -1
+    for line in lines do
+        if line.starts_with("#") do
+            inside = line.contains(" ") and line.slice(line.find(" ")).trim() == section
+        end
+        if inside and not done and line.starts_with(">") and line.contains("=") and line.slice(1, line.find("=")).trim() == key do
+            out.push(entry)
+            done = true
+        else do
+            out.push(line)
+        end
+        if inside and line.trim() != "" do
+            last = out.length
+        end
+    end
+    if not done do
+        if last < 0 do
+            out.push("\n# {section}\n\n{entry}")
+        else do
+            out.insert(last, "\n" + entry)
+        end
+    end
+    fs.write(path, out.join("\n") + "\n")
+end
+
+function id(string root) returns string
+    return setting(root, "Jar", "id")
+end
+
+# The file the author wrote, not the one Modmancer starts the mod with.
+function main_file(string root) returns string
+    var named = setting(root, "Flint", "main")
+    if named == SCENE do
+        var notes = fs.join(root, "modmancer/project.json")
+        named = ""
+        if fs.exists(notes) do
+            var about = json.load(notes)
+            named = json.as_string(about["main"]) if json.has(about, "main") else ""
+        end
+    end
+    if named == "" do
+        named = id(root) + ".fw"
+    end
+    return named if fs.exists(fs.join(root, named)) else ""
+end
+
+function files(string root, string below = "") returns string[]
+    string[] out = []
+    for name in fs.list(fs.join(root, below) if below != "" else root) do
+        if name.starts_with(".") or name in SKIPPED do
+            continue
+        end
+        var path = below + "/" + name if below != "" else name
+        if fs.is_dir(fs.join(root, path)) do
+            out.extend(files(root, path))
+        else do
+            out.push(path)
+        end
+    end
+    return out
+end
+
+class Function
+    string module
+    string name
+    string parameters
+    string result
+    int line
+end
+
+# Public functions of the mod's own files: what wires and runners can call.
+function functions(string root) returns Function[]
+    Function[] found = []
+    for file in files(root) do
+        if not file.ends_with(".fw") or file == SCENE or file == "tests.fw" or file.starts_with("modmancer/") do
+            continue
+        end
+        int number = 0
+        for line in fs.read(fs.join(root, file)).lines() do
+            number += 1
+            var m = regex.groups("^(?:public\\s+)?function\\s+(\\w+)\\s*(?:\\(([^)]*)\\))?\\s*(?:returns\\s+(\\S+))?", line)
+            if m != null do
+                found.push(Function(file.slice(0, file.length - 3), m[0], m[1], m[2], number))
+            end
+        end
+    end
+    return found
+end
+
+# Names given to flint.item, flint.block, and so on in the author's own files.
+function declared(string root, string calls) returns string[]
+    string[] names = []
+    for file in files(root) do
+        if file.ends_with(".fw") and file != SCENE do
+            for line in fs.read(fs.join(root, file)).lines() do
+                var m = regex.groups("^[^#\"]*\\bflint\\.(?:{calls})\\(\\s*\"([^\"]+)\"", line)
+                if m != null do
+                    names.push(m[0])
+                end
+            end
+        end
+    end
+    return names
+end
