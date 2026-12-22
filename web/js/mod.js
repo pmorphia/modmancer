@@ -22,8 +22,8 @@ export function draw() {
     h("div", h("section", h("h2", "Run"), h("div.run", h("button.solid", { onclick: () => run("client") }, icon("play"), "Play"), h("button.solid", { onclick: () => run("build") }, icon("box"), "Build the jar"), h("button.ghost", { onclick: () => run("check") }, "Look for mistakes"), h("button.ghost", { onclick: () => run("test") }, "Run the tests"))),
       h("section", h("h2", "Modmancer"),
         h("label.row", h("span", "Time of day"), h("select", { onchange: (e) => setTheme(e.target.value) }, Object.entries(THEMES).map(([k, t]) => h("option", { value: k, selected: document.documentElement.dataset.theme === k }, t.name)))),
-        h("label.row", h("span", "Camera turns"), h("input", { type: "range", min: 0.3, max: 2.5, step: 0.1, value: app.settings.sensitivity || 1, onchange: (e) => setSetting("sensitivity", +e.target.value) })),
-        check("Sounds", app.settings.sounds !== false, (v) => setSetting("sounds", v)), check("Names over components", app.settings.names !== false, (v) => setSetting("names", v)), check("Less movement", app.settings.motion === "calm", (v) => setSetting("motion", v ? "calm" : "full"))))));
+        h("label.row", h("span", "Camera turns"), h("input", { type: "range", min: 0.2, max: 4, step: 0.1, value: app.settings.sensitivity || 1, onchange: (e) => setSetting("sensitivity", +e.target.value) })),
+        check("Sounds", app.settings.sounds !== false, (v) => setSetting("sounds", v)), h("label.row", h("span", "Loudness"), h("input", { type: "range", min: 0.1, max: 1, step: 0.05, value: app.settings.volume ?? 0.7, oninput: (e) => { app.settings.volume = +e.target.value; }, onchange: (e) => setSetting("volume", +e.target.value) })), check("Names over components", app.settings.names !== false, (v) => setSetting("names", v)), check("Less movement", app.settings.motion === "calm", (v) => setSetting("motion", v ? "calm" : "full"))))));
   $("#view-mod").replaceChildren(sheet);
   cascade(sheet.querySelectorAll("section"));
 }

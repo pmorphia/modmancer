@@ -4,12 +4,15 @@ import * as THREE from "three";
 import { app, $, on, Spring, clamp, lerp, calm, typing, emit } from "./util.js";
 import * as mc from "./mc.js";
 import { THEMES, current } from "./theme.js";
+import { wind } from "./sounds.js";
+import { setPixel } from "./outline.js";
 
 export const canvas = $("#world");
 export const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.info.autoReset = true;
 export const scene = new THREE.Scene();
 export const camera = new THREE.PerspectiveCamera(70, 1, 0.05, 900);
 camera.rotation.order = "YXZ";
@@ -21,23 +24,31 @@ const chunks = new Map(), dirty = new Set();
 let palette = [null], numbers = new Map();
 const blockGroup = new THREE.Group();
 scene.add(blockGroup);
-const chunkKey = (x, y, z) => `${x >> 4},${y >> 4},${z >> 4}`;
+const chunkKey = (x, y, z) => (((x >> 4) + 8192) * 16384 + (z >> 4) + 8192) * 1024 + (y >> 4) + 512;    // one number: far quicker to look up than text
+let nearKey = -1, nearChunk;             // the chunk asked for last; the next question is mostly about it too
+let holes = 0;                           // blocks sunk into the ground
 const cellOf = (x, y, z) => (x & 15) | (z & 15) << 4 | (y & 15) << 8;
 
 export function getBlock(x, y, z) {
-  const c = chunks.get(chunkKey(x, y, z));
+  const key = chunkKey(x, y, z);
+  if (key !== nearKey) { nearKey = key; nearChunk = chunks.get(key); }
+  const c = nearChunk;
   return c ? palette[c.data[cellOf(x, y, z)]] : null;
 }
 export function setBlock(x, y, z, state) {
   const key = chunkKey(x, y, z);
   let c = chunks.get(key);
-  if (!c) { if (!state) return; chunks.set(key, c = { x: x >> 4, y: y >> 4, z: z >> 4, data: new Uint16Array(4096), meshes: [] }); }
+  if (!c) { if (!state) return; chunks.set(key, c = { x: x >> 4, y: y >> 4, z: z >> 4, data: new Uint16Array(4096), meshes: [] }); nearKey = -1; }
   if (state && !numbers.has(state)) { numbers.set(state, palette.length); palette.push(state); }
-  c.data[cellOf(x, y, z)] = state ? numbers.get(state) : 0;
+  const cell = cellOf(x, y, z), now = state ? numbers.get(state) : 0;
+  if (c.data[cell] === now) return;
+  if (y === -1) { holes += (now ? 1 : 0) - (c.data[cell] ? 1 : 0); groundAt.set(1e9, 0); }
+  c.data[cell] = now;
   dirty.add(key);
+  const a = x & 15, b = y & 15, d = z & 15;
+  if (a % 15 && b % 15 && d % 15) return;      // no other chunk touches this block
   for (const [dx, dy, dz] of mc.DIR_LIST) { const k = chunkKey(x + dx, y + dy, z + dz); if (chunks.has(k)) dirty.add(k); }
   for (const dx of [-1, 1]) for (const dz of [-1, 1]) { const k = chunkKey(x + dx, y, z + dz); if (k !== key && chunks.has(k)) dirty.add(k); }
-  if (y === -1) groundAt.set(1e9, 0);
 }
 export function saveBlocks() {
   const used = new Map(), data = [], out = [];
@@ -50,7 +61,7 @@ export function saveBlocks() {
 }
 export function loadBlocks(saved) {
   for (const c of chunks.values()) for (const m of c.meshes) { blockGroup.remove(m); m.geometry.dispose(); }
-  chunks.clear(); dirty.clear(); palette = [null]; numbers = new Map();
+  chunks.clear(); dirty.clear(); nearKey = -1; holes = 0; palette = [null]; numbers = new Map();
   const b = saved?.blocks || [];
   for (let i = 0; i < b.length; i += 4) setBlock(b[i], b[i + 1], b[i + 2], saved.palette[b[i + 3]]);
 }
@@ -59,7 +70,15 @@ export function* allBlocks() {
   for (const c of chunks.values()) for (let i = 0; i < 4096; i++) if (c.data[i]) yield [c.x * 16 + (i & 15), c.y * 16 + (i >> 8), c.z * 16 + (i >> 4 & 15), palette[c.data[i]]];
 }
 
-const fullAt = (x, y, z) => { const s = getBlock(x, y, z); return s ? mc.bake(s).full : y < 0; };
+// What each number of the palette looks like, kept while chunks are built.
+let baked = [];
+function bakedAt(x, y, z) {
+  const key = chunkKey(x, y, z);
+  if (key !== nearKey) { nearKey = key; nearChunk = chunks.get(key); }
+  const n = nearChunk ? nearChunk.data[cellOf(x, y, z)] : 0;
+  return n ? baked[n] ||= mc.bake(palette[n]) : null;
+}
+const fullAt = (x, y, z) => { const b = bakedAt(x, y, z); return b ? b.full : y < 0; };
 
 function mesh(key) {
   const c = chunks.get(key);
@@ -69,11 +88,11 @@ function mesh(key) {
   for (let i = 0; i < 4096; i++) {
     if (!c.data[i]) continue;
     const x = c.x * 16 + (i & 15), y = c.y * 16 + (i >> 8), z = c.z * 16 + (i >> 4 & 15);
-    const b = mc.bake(palette[c.data[i]]), part = parts[b.translucent() ? 1 : 0];
+    const b = baked[c.data[i]] ||= mc.bake(palette[c.data[i]]), part = parts[b.translucent() ? 1 : 0];
     for (const q of b.quads) {
       if (q.cull >= 0) {
-        const d = mc.DIR_LIST[q.cull], other = getBlock(x + d[0], y + d[1], z + d[2]);
-        if (other ? mc.bake(other).full || (b.same && mc.bake(other).id === b.id) : y + d[1] < 0 && d[1] < 0) continue;
+        const d = mc.DIR_LIST[q.cull], other = bakedAt(x + d[0], y + d[1], z + d[2]);
+        if (other ? other.full || (b.same && other.id === b.id) : y + d[1] < 0 && d[1] < 0) continue;
       }
       const at = part.position.length / 3, shades = [];
       for (let v = 0; v < 4; v++) {
@@ -110,9 +129,11 @@ function mesh(key) {
     m.customDepthMaterial = mc.depth;
     m.castShadow = !i; m.receiveShadow = true;
     m.renderOrder = i;
+    m.matrixAutoUpdate = false;
     blockGroup.add(m);
     c.meshes.push(m);
   });
+  shade();
 }
 const newPart = () => ({ position: [], normal: [], uv: [], layer: [], cell: [], color: [], index: [] });
 
@@ -157,7 +178,14 @@ function buildGround() {
   scene.add(ground, plain);
   groundAt.set(1e9, 0);
 }
+// Separate blocks of grass are only needed while they move, or where a block is sunk among them.
+// Otherwise the ground is one flat piece.
 function moveGround() {
+  const whole = mc.wave.reveal.value < 5000 || mc.wave.ripple.value > -100;
+  ground.visible = whole || holes > 0;
+  plain.visible = !ground.visible || mc.wave.reveal.value > NEAR_GROUND + 25;
+  plain.position.set(Math.round(camera.position.x / 8) * 8, ground.visible ? -0.02 : 0, Math.round(camera.position.z / 8) * 8);
+  if (!ground.visible) return;
   const x = Math.round(camera.position.x / 8) * 8, z = Math.round(camera.position.z / 8) * 8;
   if (groundAt.x === x && groundAt.y === z) return;
   groundAt.set(x, z);
@@ -168,13 +196,15 @@ function moveGround() {
     ground.setMatrixAt(i++, m);
   }
   ground.instanceMatrix.needsUpdate = true;
-  plain.position.set(x, -0.02, z);
 }
 
 // Sky --------------------------------------------------------------------------------------
 
 const sun = new THREE.DirectionalLight(), fill = new THREE.HemisphereLight();
 sun.castShadow = true;
+sun.shadow.autoUpdate = false;           // shadows are drawn again when something moved, not each frame
+let shaded = 0, stale = true;
+export const shade = () => { stale = true; };
 sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.03;
 Object.assign(sun.shadow.camera, { left: -38, right: 38, top: 38, bottom: -38, near: 1, far: 190 });
@@ -240,6 +270,7 @@ scene.add(bits);
 for (let i = 0; i < BITS; i++) { bits.setColorAt(i, new THREE.Color(1, 1, 1)); bits.setMatrixAt(i, new THREE.Matrix4().makeScale(0, 0, 0)); }
 export function burst(x, y, z, state, count = 14, power = 1) {
   if (calm() || flying.length > BITS - count) return;
+  stir();
   const quads = state ? mc.bake(state).quads : [];
   for (let i = 0; i < count; i++) {
     const q = quads[i * 7 % (quads.length || 1)], a = q ? mc.averages[q.layer] || [1, 1, 1] : [1, 0.7, 0.3], t = q?.tint || [1, 1, 1], shade = 0.75 + Math.random() * 0.4;
@@ -247,7 +278,10 @@ export function burst(x, y, z, state, count = 14, power = 1) {
   }
 }
 const hidden = new THREE.Matrix4().makeScale(0, 0, 0), put = new THREE.Matrix4();
+let resting = false;
 function moveBits(dt) {
+  if (!flying.length && resting) return;
+  resting = !flying.length;
   for (let i = flying.length - 1; i >= 0; i--) {
     const f = flying[i];
     f.life -= dt; f.v.y -= 14 * dt; f.at.addScaledVector(f.v, dt);
@@ -256,7 +290,7 @@ function moveBits(dt) {
   }
   for (let i = 0; i < BITS; i++) {
     const f = flying[i];
-    if (!f) { if (i >= flying.length + 40) break; bits.setMatrixAt(i, hidden); continue; }
+    if (!f) { if (i >= flying.length + 60) break; bits.setMatrixAt(i, hidden); continue; }
     const s = f.size * Math.min(1, f.life * 5);
     bits.setMatrixAt(i, put.makeScale(s, s, s).setPosition(f.at)); bits.setColorAt(i, f.color);
   }
@@ -267,7 +301,7 @@ function moveBits(dt) {
 
 const keys = new Set(), speed = new THREE.Vector3();
 export const eye = { yaw: Math.PI * 0.25, pitch: -0.42, pace: 9, turning: false };
-const yaw = new Spring(eye.yaw, 900, 60), pitch = new Spring(eye.pitch, 900, 60), wide = new Spring(70, 120, 18);
+const yaw = new Spring(eye.yaw, 4200, 128), pitch = new Spring(eye.pitch, 4200, 128), wide = new Spring(70, 120, 18);
 let flight = null;
 camera.position.set(11, 9, 11);
 
@@ -290,26 +324,31 @@ canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 canvas.addEventListener("pointerdown", (e) => {
   canvas.focus({ preventScroll: true });
   if (e.button !== 2) return;
-  eye.turning = true; turnedBy = 0; last = [e.clientX, e.clientY];
+  eye.turning = true; turnedBy = 0; last = [e.screenX, e.screenY];
   canvas.classList.add("turning");
-  canvas.setPointerCapture(e.pointerId);
+  // No setPointerCapture here: together with the lock it makes WebKit send the next click, wherever
+  // it is, to the canvas. The window hears the movement instead.
   try { canvas.requestPointerLock()?.catch?.(() => {}); } catch { /* the pointer stays visible */ }
 });
-canvas.addEventListener("pointermove", (e) => {
+addEventListener("pointermove", (e) => {
   if (!eye.turning) return;
   const locked = document.pointerLockElement === canvas;
-  const dx = locked ? e.movementX : e.clientX - last[0], dy = locked ? e.movementY : e.clientY - last[1];
-  last = [e.clientX, e.clientY];
+  // The browser joins the movements of one frame into one event. WebKit gives that event only the
+  // last of them, so turning would get weaker the busier the computer is: add them up instead.
+  let dx = 0, dy = 0;
+  if (locked) { const all = e.getCoalescedEvents?.(); for (const p of all?.length ? all : [e]) { dx += p.movementX; dy += p.movementY; } }
+  else { dx = e.screenX - last[0]; dy = e.screenY - last[1]; }
+  last = [e.screenX, e.screenY];
   turnedBy += Math.abs(dx) + Math.abs(dy);
-  const k = 0.0026 * (app.settings.sensitivity || 1);
+  const k = 0.0062 * (app.settings.sensitivity || 1);
   eye.yaw -= dx * k;
   eye.pitch = clamp(eye.pitch - dy * k, -1.55, 1.55);
   flight = null;
   emit("looked", turnedBy);
 });
 const release = () => { eye.turning = false; canvas.classList.remove("turning"); if (document.pointerLockElement === canvas) document.exitPointerLock(); };
-canvas.addEventListener("pointerup", (e) => { if (e.button === 2) { release(); if (turnedBy < 5) emit("context", e); } });
-canvas.addEventListener("pointercancel", release);
+addEventListener("pointerup", (e) => { if (e.button === 2 && eye.turning) { release(); if (turnedBy < 5) emit("context", e); } });
+addEventListener("pointercancel", release);
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
   if (eye.turning) { eye.pace = clamp(eye.pace * (e.deltaY < 0 ? 1.18 : 0.85), 1.5, 90); emit("pace"); return; }
@@ -339,6 +378,7 @@ function moveCamera(dt) {
     if (flight.t === 1) flight = null;
   }
   camera.position.y = clamp(camera.position.y, 0.2, 260);
+  wind(clamp((speed.length() - 2) / 26, 0, 1));
   wide.target = 70 + clamp(speed.length() * 0.35, 0, 12);
   const f = wide.step(dt);
   if (Math.abs(camera.fov - f) > 0.01) { camera.fov = f; camera.updateProjectionMatrix(); }
@@ -349,6 +389,27 @@ function moveCamera(dt) {
 const frames = [];
 export const eachFrame = (f) => frames.push(f);
 let before = performance.now(), time = 0, revealing = false;
+// Full speed while you do something; half of it while only small things turn on their own; and next
+// to nothing while the game runs in front, which needs the graphics card more.
+let lively = 0;
+export const stir = (ms = 1500) => { lively = Math.max(lively, performance.now() + ms); };
+for (const name of ["pointermove", "pointerdown", "wheel", "keydown", "resize", "focus"]) addEventListener(name, () => stir(), { capture: true, passive: true });
+for (const name of ["scene", "selection", "theme", "tab", "problems"]) on(name, () => stir(2500));
+on("theme", () => { stale = true; });
+let playing = false;
+on("playing", () => { playing = true; }); on("played", () => { playing = false; stir(); });
+const pause = (now) => now < lively || revealing || flight || keys.size || dirty.size ? 0 : playing && !document.hasFocus() ? 1000 : document.hasFocus() ? 30 : 60;
+
+// Fewer pixels when the graphics card cannot keep up, and all of them again once it can.
+const sharp = Math.min(devicePixelRatio, 2);
+let slow = 0, quick = 0, tries = 0;
+function adapt(dt) {
+  const ratio = renderer.getPixelRatio();
+  slow = dt > 0.026 ? slow + 1 : Math.max(0, slow - 0.5); quick = dt < 0.0185 ? quick + 1 : 0;
+  if (slow > 45 && ratio > sharp * 0.55) { renderer.setPixelRatio(Math.max(sharp * 0.55, ratio * 0.82)); slow = quick = 0; tries++; }
+  else if (quick > 900 && ratio < sharp && ratio >= sharp * 0.5 && tries < 6) { renderer.setPixelRatio(Math.min(sharp, ratio / 0.82)); quick = 0; }
+}
+const size = new THREE.Vector2(), ahead = new THREE.Vector3(), middle = new THREE.Vector3();
 export function reveal() {
   mc.wave.center.value.set(0, 0, 0);
   mc.wave.reveal.value = calm() ? 1e5 : 0;
@@ -359,30 +420,34 @@ export const setAwake = (on_) => { awake = on_; before = performance.now(); };
 
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.06, (now - before) / 1000);
+  if (!awake || !ground) { before = now; return; }
+  const rest = pause(now);
+  if (rest && now - before < rest - 4) return;
+  const passed = (now - before) / 1000, dt = Math.min(0.1, passed);
   before = now;
-  if (!awake || !ground) return;
+  if (!rest && passed < 0.4) adapt(passed);
   time += dt;
   const { clientWidth: w, clientHeight: ht } = canvas;
   if (!w || !ht) return;
-  const size = renderer.getSize(new THREE.Vector2());
+  renderer.getSize(size);
   if (size.x !== w || size.y !== ht) { renderer.setSize(w, ht, false); camera.aspect = w / ht; camera.updateProjectionMatrix(); }
+  if (turned < 1 || revealing) { stir(200); stale = true; }
   if (turned < 1) { turned = calm() ? 1 : Math.min(1, turned + dt / 1.5); paintSky(turned * turned * (3 - 2 * turned)); }
   if (revealing) { mc.wave.reveal.value += dt * (24 + mc.wave.reveal.value * 0.9); if (mc.wave.reveal.value > 400) { mc.wave.reveal.value = 1e5; revealing = false; } }
-  plain.visible = mc.wave.reveal.value > NEAR_GROUND + 25;
-  if (mc.wave.ripple.value > -100) { mc.wave.ripple.value += dt * 58; if (mc.wave.ripple.value > 170) mc.wave.ripple.value = -100; }
+  if (mc.wave.ripple.value > -100) { stir(200); mc.wave.ripple.value += dt * 58; if (mc.wave.ripple.value > 170) mc.wave.ripple.value = -100; }
   moveCamera(dt);
   moveGround();
-  let budget = 6;
-  for (const key of dirty) { mesh(key); dirty.delete(key); if (!--budget) break; }
+  if (dirty.size) { baked = []; const begun = performance.now(); for (const key of dirty) { mesh(key); dirty.delete(key); if (performance.now() - begun > 7) break; } }
   sky.position.copy(camera.position);
   clouds.position.x = (time * 0.7) % 234;
-  const ahead = camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(16), px = 76 / 2048 * 8;
-  const middle = camera.position.clone().add(ahead); middle.y = 0;
+  const px = 76 / 2048 * 128, wasX = middle.x, wasZ = middle.z;
+  middle.copy(camera.position).add(camera.getWorldDirection(ahead).multiplyScalar(16)); middle.y = 0;
   middle.x = Math.round(middle.x / px) * px; middle.z = Math.round(middle.z / px) * px;
   sun.target.position.copy(middle); sun.position.copy(middle).addScaledVector(sunWay, 95);
   moveBits(dt);
+  setPixel(camera, ht);
   for (const f of frames) f(dt, time);
+  if (stale || middle.x !== wasX || middle.z !== wasZ || now - shaded > (rest ? 400 : 110)) { sun.shadow.needsUpdate = true; shaded = now; stale = false; }
   renderer.render(scene, camera);
 }
 

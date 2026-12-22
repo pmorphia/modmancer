@@ -19,7 +19,7 @@ import .lib.mc
 import .lib.project
 import .lib.scene
 
-const string VERSION = "alpha-1"
+const string VERSION = "alpha-2"
 const int DEFAULT_PORT = 4757
 const string MINECRAFT = "26.4.1"
 
@@ -39,6 +39,7 @@ class Job
     int pid
     string log
     double started
+    int seen = -1                 # size of the game's log when it was last sent
 end
 
 private Host host = Host()
@@ -273,7 +274,11 @@ private function adopt() returns void
         write_file("modmancer/project.json", json.encode({"main": main}, 2) + "\n")
         project.change(host.root, "Flint", "main", project.SCENE)
     end
-    write_file("modmancer/stage.fw", fs.read(fs.join(host.home, "template/modmancer/stage.fw")))
+    var stage = fs.read(fs.join(host.home, "template/modmancer/stage.fw"))
+    if host.flint != "" and not fs.read(fs.join(host.flint, "flint.fw")).contains("function stop_spawns(") do
+        stage = stage.replace("flint.stop_spawns(\"slime\")", "quiet = true")      # an older Flint
+    end
+    write_file("modmancer/stage.fw", stage)
 end
 
 private function save_scene(json.value data) returns web.response
@@ -365,6 +370,8 @@ end
 
 # Running -----------------------------------------------------------------------------------
 
+private const string CLEAN = "for f in /dev/fd/*; do n=${{f##*/}}; [ \"$n\" -gt 2 ] && eval \"exec $n>&-\"; done 2>/dev/null; exec \"$@\""
+
 private function start(string mode) returns web.response
     if not (mode in ["client", "test", "check", "build", "server"]) do
         return failure("unknown way to run: {mode}")
@@ -383,6 +390,13 @@ private function start(string mode) returns web.response
     int id = next_job
     guard.unlock()
     string[] command = [host.compiler, fs.join(host.flint, "command.fw"), "--", mode]
+    # The game must not inherit the host's sockets: a connection that both hold does not close when
+    # the host closes it, and the window then waits forever for answers on it.
+    if fs.exists("/bin/bash") do
+        string[] clean = ["/bin/bash", "-c", CLEAN, "modmancer"]
+        clean.extend(command)
+        command = clean
+    end
     if fs.exists("/usr/bin/setsid") do
         command.insert(0, "setsid")
     end
@@ -409,8 +423,11 @@ private function poll(int id, int offset) returns web.response
     var game = fs.join(host.root, ".flint/client.log")
     var fresh = text.slice(offset) if offset < text.length else ""
     int status = 0 if alive else os.wait(job.pid)
+    int size = fs.size(game) if alive and fs.exists(game) else job.seen
+    bool grown = size != job.seen
+    job.seen = size
     return reply("{{\"text\":" + json.encode(fresh) + ",\"offset\":{text.length},\"alive\":{alive},\"status\":{status}," +
-        "\"game\":" + json.encode(tail(game) if alive else "") + "}}")
+        "\"game\":" + json.encode(tail(game) if alive and grown else "") + "}}")
 end
 
 private function tail(string path) returns string

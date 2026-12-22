@@ -1,12 +1,16 @@
 // Small things every part of the editor uses: requests to the host, elements, icons, springs,
 // messages, menus, and sounds.
 
+import { blip, placed, broken } from "./sounds.js";
+export { blip, placed, broken };
+
 const token = new URLSearchParams(location.search).get("t") || "";
 
-export async function api(method, body = {}) {
+// `patience`: seconds until the request counts as lost.
+export async function api(method, body = {}, patience = 0) {
   let response;
   try {
-    response = await fetch("/api/" + method, { method: "POST", headers: { "x-modmancer-token": token }, body: JSON.stringify(body) });
+    response = await fetch("/api/" + method, { method: "POST", headers: { "x-modmancer-token": token }, body: JSON.stringify(body), signal: patience ? AbortSignal.timeout(patience * 1000) : undefined });
   } catch {
     throw new Error("Modmancer's host stopped. Start `modmancer` again; everything you saved is in the project.");
   }
@@ -60,6 +64,11 @@ export function debounce(f, wait) {
   g.waiting = () => !!timer;
   return g;
 }
+
+// A color of the theme. Asking the page for it is slow, so it is asked once for each theme.
+let tints = {};
+on("theme", () => { tints = {}; });
+export const tint = (name) => tints[name] ||= getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 // Icons, drawn on an 11 by 11 grid like the textures they work on.
 const GRIDS = {
@@ -162,14 +171,14 @@ export function toast(text, kind = "") {
     const a = animate(e, [{ transform: "none", opacity: 1 }, { transform: "translateX(60px)", opacity: 0 }], { duration: 260, easing: "ease-in", fill: "forwards" });
     a.onfinish = () => e.remove();
   }, kind === "bad" ? 7000 : 3200);
-  if (kind === "bad") blip("bad");
+  blip(kind === "bad" ? "bad" : kind === "good" ? "good" : "note");
 }
 
 // A small panel at a point, closed by a click elsewhere or Escape. Returns the closing function.
 export function popover(x, y, content, onclose) {
   closePopover();
   const e = h("div.popover.px", { role: "dialog" }, content);
-  $("#layer").append(e);
+  $("#layer").append(e); blip("menu");
   const r = e.getBoundingClientRect();
   const left = clamp(x, 8, innerWidth - r.width - 8), top = y + r.height > innerHeight - 8 ? Math.max(8, y - r.height) : y;
   Object.assign(e.style, { left: left + "px", top: top + "px", transformOrigin: `${x - left}px ${y - top}px` });
@@ -179,7 +188,7 @@ export function popover(x, y, content, onclose) {
   const key = (event) => { if (event.key === "Escape") { event.stopPropagation(); close(); } };
   const close = () => {
     if (open !== close) return;
-    open = null;
+    open = null; blip("close");
     removeEventListener("pointerdown", away, true); removeEventListener("keydown", key, true);
     e.remove();
     before?.focus?.();
@@ -215,7 +224,7 @@ export function ask(title, fields, action, extra) {
       h("footer", h("button.ghost", { type: "button", onclick: () => finish(null) }, "Cancel"), h("button.solid", { type: "submit" }, action)));
     const shade = h("div.shade", { onpointerdown: (e) => e.target === shade && finish(null) }, form);
     const key = (e) => { if (e.key === "Escape") { e.stopPropagation(); finish(null); } };
-    const finish = (value) => { removeEventListener("keydown", key, true); shade.remove(); done(value); };
+    const finish = (value) => { removeEventListener("keydown", key, true); shade.remove(); if (value === null) blip("close"); done(value); };
     form.onsubmit = async (e) => {
       e.preventDefault();
       const values = Object.fromEntries(fields.map((f) => [f.key, inputs[f.key].type === "number" ? Number(inputs[f.key].value) : inputs[f.key].value]));
@@ -226,33 +235,12 @@ export function ask(title, fields, action, extra) {
       finish(values);
     };
     addEventListener("keydown", key, true);
-    $("#layer").append(shade);
+    $("#layer").append(shade); blip("dialog");
     animate(form, [{ transform: "translateY(40px) rotateX(-20deg)", opacity: 0 }, { transform: "none", opacity: 1 }]);
     (form.querySelector("input, select") || form.querySelector(".solid")).focus();
   });
 }
 export const confirm = (title, text, action) => ask(title, [], action, h("p", text)).then((v) => v !== null);
-
-// Sounds made on the spot, so there is nothing to load.
-let audio;
-export function blip(kind, pitch = 1) {
-  if (app.settings.sounds === false) return;
-  try {
-    audio ||= new AudioContext();
-    const t = audio.currentTime, gain = audio.createGain(), o = audio.createOscillator();
-    const [type, from, to, length, volume] = {
-      place: ["triangle", 210, 120, 0.09, 0.16], break: ["sawtooth", 130, 50, 0.1, 0.06], tick: ["square", 900, 900, 0.018, 0.018],
-      tab: ["triangle", 320, 480, 0.1, 0.07], wire: ["sine", 420, 1260, 0.22, 0.08], bad: ["square", 150, 110, 0.16, 0.04], good: ["sine", 660, 990, 0.25, 0.08],
-    }[kind];
-    o.type = type;
-    o.frequency.setValueAtTime(from * pitch, t);
-    o.frequency.exponentialRampToValueAtTime(to * pitch, t + length);
-    gain.gain.setValueAtTime(volume, t);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + length);
-    o.connect(gain).connect(audio.destination);
-    o.start(t); o.stop(t + length);
-  } catch { /* no sound here */ }
-}
 
 export const typing = (e = document.activeElement) => !!e && (e.matches?.("input, textarea, select, [contenteditable=true]") || !!e.closest?.(".cm-editor, .blocklyWidgetDiv"));
 

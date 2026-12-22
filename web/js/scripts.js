@@ -226,7 +226,8 @@ export async function draw() {
     workspace.registerToolboxCategoryCallback("M_REMEMBER", remember);
     for (const t of ["Number", "String", "Boolean"]) workspace.registerButtonCallback("new_" + t, async () => { const v = await ask("Remember something", [{ key: "name", label: "Name", value: "", check: (n) => n.trim() ? "" : "Give it a name" }], "Make it"); if (v) { workspace.getVariableMap().createVariable(v.name.trim(), t); workspace.refreshToolboxSelection(); } });
     workspace.addChangeListener((e) => {
-      if (loading || e.isUiEvent) { if (e.type === Blockly.Events.BLOCK_DRAG && !loading) blip(e.isStart ? "tick" : "place", 1.4); return; }
+      if (loading || e.isUiEvent) { if (loading) return; if (e.type === Blockly.Events.BLOCK_DRAG) blip(e.isStart ? "lift" : "drop", e.isStart ? 1.2 : 1); else if (e.type === Blockly.Events.TOOLBOX_ITEM_SELECT) blip(e.newItem ? "page" : "close"); else if (e.type === Blockly.Events.SELECTED && e.newElementId) blip("select"); return; }
+      if (e.type === Blockly.Events.BLOCK_DELETE) blip("remove"); else if (e.type === Blockly.Events.BLOCK_CREATE) blip("grab"); else if (e.type === Blockly.Events.BLOCK_CHANGE) blip("choose"); else if (e.type === Blockly.Events.BLOCK_MOVE && e.newParentId && e.newParentId !== e.oldParentId) blip("place_wood", 1.3);
       if (workspace.isDragging()) return;
       show(); store();
     });

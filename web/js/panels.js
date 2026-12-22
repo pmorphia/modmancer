@@ -57,7 +57,7 @@ export function openPage(p) {
   if (p === page) return;
   const names = Object.keys(PAGES), way = names.indexOf(p) > names.indexOf(page) ? 1 : -1;
   page = p; words = "";
-  drawLibrary(); blip("tick");
+  drawLibrary(); blip("page", 0.9 + names.indexOf(p) * 0.1);
   animate($("#library .page"), [{ transform: `translateX(${way * 50}px)`, opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 420, easing: SOFT });
   emit("page", p);
 }
@@ -124,7 +124,7 @@ function field(c, p) {
 function linkRow(l, words) {
   const target = l.to && E.find(l.to), broken = !l.to && !E.functionList().some((f) => f.id === l.action);
   return h("div.link", { class: broken ? "link broken" : "link", title: broken ? "This function is gone" : "" }, icon("arrow"), words || (target ? `${target.name}: ${TYPES[target.type].in[l.action]}` : l.action.split(".").pop() + "()"),
-    h("button", { title: "Disconnect", "aria-label": "Disconnect", onclick: () => { E.change(() => { app.scene.links = app.scene.links.filter((o) => o !== l && JSON.stringify(o) !== JSON.stringify(l)); }); draw(true); } }, icon("close")));
+    h("button", { title: "Disconnect", "aria-label": "Disconnect", onclick: () => { E.change(() => { app.scene.links = app.scene.links.filter((o) => o !== l && JSON.stringify(o) !== JSON.stringify(l)); }); blip("unplug"); draw(true); } }, icon("close")));
 }
 
 function draw(keep) {

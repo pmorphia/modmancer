@@ -25,7 +25,7 @@ const TINT = { y: "#ffd45e", o: "#ff9a33", r: "#f25c2a", w: "#fff6cf" };
 
 let step = -1, guide, say, flame, halo, frame = 0;
 const x = new Spring(0, 70, 12), y = new Spring(0, 70, 12), hx = new Spring(0, 160, 20), hy = new Spring(0, 160, 20), hw = new Spring(0, 160, 20), hh = new Spring(0, 160, 20);
-for (const name of new Set(STEPS.map((s) => s.on).filter(Boolean))) on(name, (...data) => { const s = STEPS[step]; if (s?.on === name && !s.over && s.done(...data)) { s.over = true; blip("good"); burst(); setTimeout(() => go(step + 1), 450); } });
+for (const name of new Set(STEPS.map((s) => s.on).filter(Boolean))) on(name, (...data) => { const s = STEPS[step]; if (s?.on === name && !s.over && s.done(...data)) { s.over = true; blip("step"); burst(); setTimeout(() => go(step + 1), 450); } });
 
 export function startTutorial() {
   stopTutorial(false);
@@ -64,7 +64,8 @@ function aim() {
 }
 function go(n) {
   if (!guide) return;
-  if (n >= STEPS.length) return stopTutorial();
+  if (n >= STEPS.length) { blip("finale"); return stopTutorial(); }
+  if (n) blip("fly"); else blip("ember");
   step = n;
   const s = STEPS[n];
   s.before?.();

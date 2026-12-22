@@ -7,6 +7,7 @@ import * as S from "./stage.js";
 import * as E from "./editor.js";
 import { drawLibrary } from "./panels.js";
 import "./run.js";
+import "./resize.js";
 import * as scripts from "./scripts.js";
 import * as resources from "./resources.js";
 import * as mod from "./mod.js";
@@ -39,21 +40,26 @@ export function go(tab, detail) {
 on("go", go);
 
 function markTab() {
-  for (const b of $("#tabs").querySelectorAll("button")) { const on_ = b.dataset.tab === app.tab; b.setAttribute("aria-selected", on_); b.tabIndex = on_ ? 0 : -1; if (on_) { const x = b.offsetLeft + b.offsetWidth / 2 - 7; if (Math.abs(x - hopX.target) > 1) { hopX.target = x; hop = 0; } } }
+  for (const b of $("#tabs").querySelectorAll("button")) { const on_ = b.dataset.tab === app.tab; b.setAttribute("aria-selected", on_); b.tabIndex = on_ ? 0 : -1; if (on_) { const x = b.offsetLeft + b.offsetWidth / 2 - 7; if (Math.abs(x - hopX.target) > 1) { hopX.target = x; hop = 0; leap(); } } }
 }
 function buildTabs() {
   $("#tabs").append(...names.map((t, i) => h("button", { role: "tab", "data-tab": t, "aria-controls": "view-" + t, title: `${TABS[t]} (Alt+${i + 1})`, onclick: () => go(t) }, icon(t), h("span", TABS[t]))));
   $("#tabs").addEventListener("keydown", (e) => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { go(names[(names.indexOf(app.tab) + d + 4) % 4]); $(`#tabs [data-tab=${app.tab}]`).focus(); } });
+  document.fonts?.ready.then(markTab); addEventListener("resize", markTab);
+}
+let leaping = false;
+function leap() {                          // the copper cube hops to the open tab
+  if (leaping) return;
+  leaping = true;
   let last = performance.now();
-  (function tick(now) {                    // the copper cube hops to the open tab
-    requestAnimationFrame(tick);
+  (function tick(now) {
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
-    if (hop >= 1 && hopX.still) return;
+    if (hop >= 1 && hopX.still) { leaping = false; return; }
+    requestAnimationFrame(tick);
     hop = Math.min(1, hop + dt / 0.46);
     hopX.step(dt);
     $("#hopper").style.transform = `translate(${hopX.value}px, ${calm() ? 0 : -Math.sin(hop * Math.PI) * 30}px) rotate(${calm() ? 0 : hop * 180}deg)`;
   })(last);
-  document.fonts?.ready.then(markTab); addEventListener("resize", markTab);
 }
 
 // Ctrl+Tab, as between windows: hold Ctrl, press Tab until the right one is up, let go.
@@ -69,7 +75,7 @@ addEventListener("keydown", (e) => {
   if (!app.project) return;
   if (e.ctrlKey && (e.code === "Tab" || e.code === "Backquote")) { e.preventDefault(); e.stopPropagation(); switcher(e.shiftKey ? -1 : 1); }
   else if (e.altKey && /^Digit[1-4]$/.test(e.code)) { e.preventDefault(); go(names[+e.code[5] - 1]); }
-  else if ((e.ctrlKey || e.metaKey) && e.code === "KeyS") { e.preventDefault(); E.save.now().then(() => toast("Saved", "good")); }
+  else if ((e.ctrlKey || e.metaKey) && e.code === "KeyS") { e.preventDefault(); E.save.now().then(() => { toast("Saved"); blip("saved"); }); }
 }, true);
 addEventListener("keyup", (e) => e.key === "Control" && settle(), true);
 addEventListener("blur", settle);
@@ -126,7 +132,7 @@ function greet() {
 function openCurtain() {
   const c = $("#curtain");
   if (calm()) return c.remove();
-  c.querySelector("p").remove();
+  c.querySelector("p").remove(); blip("open");
   const T = 64, cx = innerWidth / 2, cy = innerHeight / 2, reach = Math.hypot(cx, cy), tiles = [], begin = performance.now();
   for (let y = T / 2; y < innerHeight + T; y += T) for (let x = T / 2; x < innerWidth + T; x += T) tiles.push([x, y, Math.hypot(x - cx, y - cy) / reach * 0.6 + Math.random() * 0.12]);
   (function tick(now) {
@@ -143,6 +149,7 @@ async function boot() {
   try {
     app.info = await api("info");
     app.settings = app.info.settings; app.project = app.info.project;
+    emit("ready");
     const hour = new Date().getHours();
     setTheme(app.settings.theme || (hour >= 7 && hour < 17 ? "noon" : hour >= 17 && hour < 21 ? "dusk" : "night"), 0, 0, false);
     buildDial(); buildTabs(); $("#help").append(icon("help"));

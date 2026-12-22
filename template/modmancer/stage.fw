@@ -88,6 +88,9 @@ function begin(string data, string version, function(string, flint.Player[], str
     source = data
     stamp = version
     scripts = call
+    if flint.is_development() do
+        flint.stop_spawns("slime")               # flat worlds, where mods are tried, are full of them
+    end
     flint.on("start", "mm_start")
     flint.on("join", "mm_join")
     flint.on("leave", "mm_leave")
@@ -848,6 +851,13 @@ function mm_join(flint.Player player) returns void
     flint.after(0.5 if playing else 3.0, "mm_joined", flint.name(player))
 end
 
+# Once for each world. The smallest size does not split.
+function mm_sweep() returns void
+    flint.save_bool("mm_slimes_gone", true)
+    flint.run("execute as @e[type=slime,tag=!mm] run data merge entity @s {{Size:0}}")
+    flint.run("kill @e[type=slime,tag=!mm]")
+end
+
 function mm_joined(string name) returns void
     if not flint.is_online(name) do
         return
@@ -856,6 +866,9 @@ function mm_joined(string name) returns void
     string kept = "mm_known_{flint.uuid(player)}"
     bool first = not flint.load_bool(kept)
     flint.save_bool(kept, true)
+    if flint.is_development() and not flint.load_bool("mm_slimes_gone") do
+        flint.after(3.0, "mm_sweep")             # those that came before Modmancer kept them away
+    end
     for p in parts do
         var s = here(p, name)
         if p.type == "spawnpoint" and (first or p.flag("always")) do

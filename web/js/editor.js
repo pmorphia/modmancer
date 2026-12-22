@@ -1,13 +1,15 @@
 // Editing the scene: changes that can be undone, the tools, the hotbar, and the keyboard.
 import * as THREE from "three";
 import { TransformControls } from "../vendor/TransformControls.js";
-import { app, api, $, h, icon, on, emit, toast, menu, blip, debounce, clamp, typing, pretty, animate, closePopover } from "./util.js";
+import { app, api, $, h, icon, on, emit, toast, menu, blip, placed, broken, tint, debounce, clamp, typing, pretty, animate, closePopover } from "./util.js";
 import * as mc from "./mc.js";
 import * as W from "./world.js";
 import * as S from "./stage.js";
 import { TYPES, defaults } from "./components.js";
+import { Outline } from "./outline.js";
 
 const { canvas } = W;
+const TONES = { select: 0.8, build: 0.9, box: 1, brush: 1.1, line: 1.2, extrude: 1.3, wire: 1.45 };
 
 // Changes ----------------------------------------------------------------------------------
 
@@ -20,7 +22,7 @@ export const save = debounce(async () => {
   const mark = $("#saved");
   try {
     const { palette, blocks } = W.saveBlocks();
-    const answer = await api("scene/save", { scene: { ...app.scene, version: 1, palette, blocks } });
+    const answer = await api("scene/save", { scene: { ...app.scene, version: 1, palette, blocks } }, 30);
     app.problems = answer.problems;
     mark.textContent = answer.problems.length ? `Saved, ${answer.problems.length} to fix` : "Saved";
     mark.classList.toggle("bad", !!answer.problems.length);
@@ -49,8 +51,8 @@ function replay(entry, back) {
   for (const [key, [old, now]] of entry.blocks) W.setBlock(...key.split(",").map(Number), back ? old : now);
   S.sync(); touched(); emit("scene"); emit("selection");
 }
-export function undo() { if (recording) return; const e = past.pop(); if (!e) return toast("Nothing to undo"); future.push(e); replay(e, true); blip("tick", 0.7); }
-export function redo() { if (recording) return; const e = future.pop(); if (!e) return toast("Nothing to redo"); past.push(e); replay(e, false); blip("tick", 1.2); }
+export function undo() { if (recording) return; const e = past.pop(); if (!e) { blip("nothing"); return toast("Nothing to undo"); } future.push(e); replay(e, true); blip("undo"); }
+export function redo() { if (recording) return; const e = future.pop(); if (!e) { blip("nothing"); return toast("Nothing to redo"); } past.push(e); replay(e, false); blip("redo"); }
 export const forget = () => { past.length = future.length = 0; recording = null; };
 
 function putOne(x, y, z, state) {
@@ -107,25 +109,27 @@ export function place(type, pos, more = {}) {
   const c = { id: "c" + n, type, name, pos: pos.map((v) => Math.round(v * 100) / 100), yaw: more.yaw ?? facingCamera(), props: { ...defaults(type), ...more.props } };
   change(() => app.scene.components.push(c));
   select([c.id]);
-  blip("place", 1.3);
+  blip("component");
   W.burst(pos[0] - 0.5, pos[1], pos[2] - 0.5, null, 10);
   emit("placed", c);
   return c;
 }
 const facingCamera = () => (Math.round((180 - W.eye.yaw * 180 / Math.PI) / 45) * 45 % 360 + 540) % 360;
 export function select(ids, add = false) {
+  const had = S.selected.size || chosenBlock;
   if (!add) S.selected.clear();
   for (const id of ids) add && S.selected.has(id) ? S.selected.delete(id) : S.selected.add(id);
   if (ids.length || !add) chosenBlock = null;
+  if (ids.length) blip(ids.length > 1 ? "many" : "select"); else if (had && !add) blip("deselect");
   holdGizmo();
   emit("selection");
 }
 export let chosenBlock = null;
-export function chooseBlock(cell) { S.selected.clear(); chosenBlock = cell; holdGizmo(); emit("selection"); }
+export function chooseBlock(cell) { S.selected.clear(); chosenBlock = cell; blip("select", 0.8); holdGizmo(); emit("selection"); }
 export function setChosen(state) { change(() => put([chosenBlock], state)); emit("selection"); }
 
 export function remove() {
-  if (chosenBlock) { const c = chosenBlock; const s = W.getBlock(...c); change(() => put([c], null)); W.burst(...c, s); blip("break"); chosenBlock = null; return emit("selection"); }
+  if (chosenBlock) { const c = chosenBlock; const s = W.getBlock(...c); change(() => put([c], null)); W.burst(...c, s); broken(s); chosenBlock = null; return emit("selection"); }
   if (!S.selected.size) return;
   const gone = new Set(S.selected);
   for (const id of gone) { const c = find(id); W.burst(c.pos[0] - 0.5, c.pos[1], c.pos[2] - 0.5, null, 12); }
@@ -133,7 +137,7 @@ export function remove() {
     app.scene.components = app.scene.components.filter((c) => !gone.has(c.id));
     app.scene.links = app.scene.links.filter((l) => !gone.has(l.from) && !gone.has(l.to));
   });
-  blip("break");
+  blip("remove");
   select([]);
 }
 let clipboard = null;
@@ -141,7 +145,7 @@ export function copy() {
   if (!S.selected.size) return;
   const list = [...S.selected].map(find), ids = new Set(S.selected);
   clipboard = { components: structuredClone(list), links: structuredClone(app.scene.links.filter((l) => ids.has(l.from) && (!l.to || ids.has(l.to)))) };
-  toast(`Copied ${list.length === 1 ? list[0].name : list.length + " components"}`);
+  blip("copy"); toast(`Copied ${list.length === 1 ? list[0].name : list.length + " components"}`);
 }
 export function duplicate(shift = [1, 0, 1], from = null) {
   const source = from || (S.selected.size ? (copyQuiet(), clipboard) : null);
@@ -158,7 +162,7 @@ export function duplicate(shift = [1, 0, 1], from = null) {
     }
     for (const l of source.links) app.scene.links.push({ ...l, from: ids[l.from], to: l.to ? ids[l.to] : "" });
   });
-  select(made); blip("place", 1.5);
+  select(made); blip("duplicate");
 }
 const copyQuiet = () => { const ids = new Set(S.selected); clipboard = { components: structuredClone([...ids].map(find)), links: structuredClone(app.scene.links.filter((l) => ids.has(l.from) && (!l.to || ids.has(l.to)))) }; };
 
@@ -196,6 +200,7 @@ function holdGizmo() {
   gizmo.attach(pivot);
 }
 gizmo.addEventListener("dragging-changed", (e) => {
+  blip(e.value ? "lift" : "drop");
   if (e.value) { begin(); grabbed = { at: pivot.position.clone(), old: [...S.selected].map((id) => [id, [...find(id).pos]]) }; }
   else { grabbed = null; finish(); emit("selection"); }
 });
@@ -203,6 +208,7 @@ gizmo.addEventListener("objectChange", () => {
   if (!grabbed) return;
   const d = pivot.position.clone().sub(grabbed.at);
   for (const [id, old] of grabbed.old) find(id).pos = [old[0] + d.x, Math.max(0, old[1] + d.y), old[2] + d.z];
+  if (grabbed.told !== d.toArray().join()) { grabbed.told = d.toArray().join(); blip("notch"); }
   S.sync();
 });
 on("scene", () => { for (const id of [...S.selected]) if (!find(id)) S.selected.delete(id); holdGizmo(); });
@@ -220,7 +226,7 @@ export function drawBar(jump = -1) {
   if (jump >= 0) animate($("#hotbar").children[jump], [{ transform: "translateY(-14px) scale(1.1)" }, { transform: "none" }], { duration: 420 });
 }
 const keepBar = () => { drawBar(); app.scene.hotbar = bar.slots; };
-export function choose(i) { bar.active = i; drawBar(i); blip("tick", 0.8 + i * 0.05); if (bar.slots[i] && ["select", "wire", "extrude"].includes(tool)) setTool("build"); clearGhost(); }
+export function choose(i) { bar.active = i; drawBar(i); blip("slot", 0.85 + i * 0.05); if (bar.slots[i] && ["select", "wire", "extrude"].includes(tool)) setTool("build"); clearGhost(); }
 export function hold(thing, slot = bar.active) {
   const had = bar.slots.indexOf(thing);
   if (had >= 0 && slot === bar.active) return choose(had);
@@ -249,11 +255,11 @@ function oriented(id, hit) {
 let pointer = { x: 0, y: 0 }, act = null, over = false;
 const ghostRoot = new THREE.Group();
 W.scene.add(ghostRoot);
-const frameLines = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)), new THREE.LineBasicMaterial({ transparent: true, depthTest: false }));
-frameLines.renderOrder = 8; frameLines.visible = false;
-W.scene.add(frameLines);
+const frameLines = new Outline(W.scene, 3.4);
+let frameColor = "";
+on("theme", () => { frameColor = ""; });
 let ghostKey = "";
-function clearGhost() { for (const g of [...ghostRoot.children]) { ghostRoot.remove(g); g.geometry?.dispose(); } ghostKey = ""; frameLines.visible = false; }
+function clearGhost() { for (const g of [...ghostRoot.children]) { ghostRoot.remove(g); g.geometry?.dispose(); } ghostKey = ""; frameLines.hide(); }
 function showGhost(cells, state) {
   const key = state + JSON.stringify(cells.length < 60 ? cells : [cells.length, cells[0], cells.at(-1)]);
   if (key === ghostKey) return;
@@ -266,9 +272,8 @@ function showGhost(cells, state) {
 }
 function showFrame(a, b, color = "--accent") {
   const low = a.map((n, i) => Math.min(n, b[i])), high = a.map((n, i) => Math.max(n, b[i]) + 1);
-  frameLines.visible = true;
-  frameLines.position.set(...low.map((n, i) => (n + high[i]) / 2)); frameLines.scale.set(...low.map((n, i) => high[i] - n + 0.02));
-  frameLines.material.color.set(getComputedStyle(document.documentElement).getPropertyValue(color).trim());
+  if (frameColor !== color) { frameColor = color; frameLines.color(new THREE.Color(tint(color))); }
+  frameLines.box(low.map((n) => n - 0.01), high.map((n) => n + 0.01));
 }
 const cast = (skip) => W.castBlocks(W.rayAt(pointer.x, pointer.y).ray, 220, skip);
 const beside = (hit) => hit.cell.map((n, i) => n + hit.normal[i]);
@@ -296,12 +301,12 @@ function putBlock(id, hit) {
   put([c], s);
   if (props.half === "lower") put([[c[0], c[1] + 1, c[2]]], s.replace("half=lower", "half=upper"));
   if (props.part === "foot") { const d = SIDES[props.facing]; put([[c[0] + d[0], c[1], c[2] + d[2]]], s.replace("part=foot", "part=head")); }
-  W.burst(...c, s, 6, 0.5); blip("place", 0.9 + Math.random() * 0.25);
+  W.burst(...c, s, 6, 0.5); placed(id);
   emit("built", id);
 }
 function breakBlock(hit) {
   if (!hit?.state) return;
-  put([hit.cell], null); W.burst(...hit.cell, hit.state); blip("break", 0.9 + Math.random() * 0.3);
+  put([hit.cell], null); W.burst(...hit.cell, hit.state); broken(hit.state);
 }
 
 // Tools ------------------------------------------------------------------------------------
@@ -315,7 +320,7 @@ export function setTool(name) {
   clearGhost(); holdGizmo(); drawTools(); drawOptions(); emit("tool", name);
 }
 export function drawTools() {
-  $("#tools").replaceChildren(...Object.entries(TOOLS).map(([key, [label, k]]) => h("button", { title: `${label} (${k})`, "aria-label": label, "aria-pressed": key === tool, "data-tool": key, onclick: () => { setTool(key); blip("tick"); } }, icon(key), h("kbd", k))),
+  $("#tools").replaceChildren(...Object.entries(TOOLS).map(([key, [label, k]]) => h("button", { title: `${label} (${k})`, "aria-label": label, "aria-pressed": key === tool, "data-tool": key, onclick: () => { setTool(key); blip("tool", TONES[key]); } }, icon(key), h("kbd", k))),
     h("hr"), h("button", { title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: undo }, icon("undo")), h("button", { title: "Redo (Ctrl+Y)", "aria-label": "Redo", onclick: redo }, icon("redo")));
 }
 const chips = (key, options) => options.map(([v, l]) => h("button.chip", { "aria-pressed": settings[key] === v, onclick: () => { settings[key] = v; drawOptions(); clearGhost(); } }, l));
@@ -402,11 +407,14 @@ const makers = {
     move() {
       if (!act) { const c = S.castComponents(W.rayAt(pointer.x, pointer.y)); S.hover(gizmo.axis ? null : c?.id); canvas.style.cursor = gizmo.axis || c ? "pointer" : ""; return; }
       if (!act.moved && Math.hypot(pointer.x - act.x, pointer.y - act.y) < 5) return;
-      if (!act.moved) { act.moved = true; if (act.kind === "move") begin(); }
+      if (!act.moved) { act.moved = true; if (act.kind === "move") { begin(); blip("lift"); } }
       if (act.kind === "move") {
         const to = standing(cast());
         if (!to) return;
         const d = to.map((n, i) => n - act.at[i]);
+        if (act.told && act.told !== d.join()) blip("notch", 0.9 + Math.random() * 0.2);
+        if (act.told === d.join()) return;
+        act.told = d.join();
         for (const [id, old] of act.old) find(id).pos = old.map((n, i) => i === 1 ? Math.max(0, n + d[1]) : n + d[i]);
         S.sync(); holdGizmo();
       } else {
@@ -418,7 +426,7 @@ const makers = {
     up() {
       const a = act; act = null; $("#marquee").hidden = true;
       if (!a) return;
-      if (a.kind === "move") { if (a.moved) { finish(); blip("place", 1.1); emit("selection"); } else if (S.selected.size > 1) select([a.id]); return; }
+      if (a.kind === "move") { if (a.moved) { finish(); blip("drop"); emit("selection"); } else if (S.selected.size > 1) select([a.id]); return; }
       if (!a.moved) { if (a.block) chooseBlock(a.block); else if (!a.more) select([]); return; }
       const r = canvas.getBoundingClientRect(), inside = [];
       for (const [id, v] of S.views) { const p = W.toScreen(new THREE.Vector3(...v.component.pos).add(new THREE.Vector3(0, v.height / 2, 0))), x = p.x + r.x, y = p.y + r.y; if (!p.behind && x > Math.min(a.x, pointer.x) && x < Math.max(a.x, pointer.x) && y > Math.min(a.y, pointer.y) && y < Math.max(a.y, pointer.y)) inside.push(id); }
@@ -437,7 +445,7 @@ const makers = {
       act = { kind: "row", axis, at: c, last: c.join(), hit };
     },
     move() {
-      if (act?.kind === "row") { const c = onPlane(act.at, act.axis); if (c && c.join() !== act.last) { const row = lineCells(act.last.split(",").map(Number), c, 1).filter((p) => p[1] >= 0 && !W.getBlock(...p)); act.last = c.join(); if (row.length) { put(row, oriented(heldThing().id, act.hit)); blip("place", 0.9 + Math.random() * 0.25); } } return; }
+      if (act?.kind === "row") { const c = onPlane(act.at, act.axis); if (c && c.join() !== act.last) { const row = lineCells(act.last.split(",").map(Number), c, 1).filter((p) => p[1] >= 0 && !W.getBlock(...p)); act.last = c.join(); if (row.length) { put(row, oriented(heldThing().id, act.hit)); placed(heldThing().id); } } return; }
       if (act?.kind === "break") { const hit = cast(); if (hit?.state && hit.cell.join() !== act.last) { act.last = hit.cell.join(); breakBlock(hit); } return; }
       const hit = cast(), t = heldThing();
       if (!hit || !t) return clearGhost();
@@ -463,10 +471,13 @@ const makers = {
       else { const n = Math.round(along(act.base, act.normal)); act.b = act.base.map((v, i) => v + act.normal[i] * n); }
       act.b = act.b.map((n, i) => i === 1 ? Math.max(0, n) : n);
       const s = act.a.map((n, i) => Math.abs(n - act.b[i]) + 1);
+      const told = s.join();
+      if (act.told && act.told !== told) blip("stretch", Math.min(2.2, 0.8 + Math.max(...s) * 0.035));
+      act.told = told;
       showFrame(act.a, act.b);
       readout(`${s[0]} × ${s[1]} × ${s[2]}`);
     },
-    up() { if (act?.kind === "base") { act.kind = "height"; act.base = act.b; readout("Move to set the depth, then click"); } },
+    up() { if (act?.kind === "base") { blip("corner"); act.kind = "height"; act.base = act.b; readout("Move to set the depth, then click"); } },
   },
   brush: {
     down() {
@@ -484,7 +495,7 @@ const makers = {
       else if (mode === "erase") put(cells.filter((p) => W.getBlock(...p)), null);
       else if (mode === "paint") put(cells.filter((p) => W.getBlock(...p)), mc.defaultState(material()));
       else { const s = mc.defaultState(material()); put(cells.filter((p) => { if (W.getBlock(...p)) return false; act.mine.add(p.join()); return true; }), s); }
-      blip(mode === "erase" ? "break" : "place", 0.7 + Math.random() * 0.3);
+      mode === "erase" ? broken(hit.state, 0.8) : mode === "add" ? placed(material(), 0.8) : blip(mode, 0.9 + Math.random() * 0.2);
     },
     up() { act = null; finish(); },
   },
@@ -493,10 +504,10 @@ const makers = {
       if (needsBlock()) return;
       const hit = cast();
       if (!hit) return;
-      if (!act) { act = { kind: "line", a: target(hit) }; return; }
+      if (!act) { blip("corner"); act = { kind: "line", a: target(hit) }; return; }
       const a = act.a; act = null; clearGhost();
       change(() => put(lineCells(a, target(hit)), mc.defaultState(material())));
-      blip("place", 0.8);
+      placed(material(), 0.8); blip("corner", 1.3);
     },
     move() { const hit = cast(); if (!hit) return; const c = target(hit); if (act) showGhost(lineCells(act.a, c), material() && mc.defaultState(material())); else showFrame(c, c); },
     up() {},
@@ -505,7 +516,9 @@ const makers = {
     down() { const hit = cast(); if (!hit?.state) return; act = { kind: "extrude", cells: face(hit), normal: hit.normal, from: hit.cell, n: 0, start: along(hit.cell, hit.normal) }; },
     move() {
       if (!act) { const hit = cast(); if (!hit?.state) return clearGhost(); showGhost(face(hit).map((c) => c.map((n, i) => n + hit.normal[i] * 0.03)), W.getBlock(...hit.cell)); return; }
-      act.n = clamp(Math.round(along(act.from, act.normal) - act.start), -48, 48);
+      const n = clamp(Math.round(along(act.from, act.normal) - act.start), -48, 48);
+      if (n === act.n) return;
+      act.n = n; blip("stretch", clamp(1 + n * 0.05, 0.5, 2.2));
       const out = [];
       for (let k = 1; k <= Math.min(act.n, Math.floor(6000 / act.cells.length)); k++) for (const c of act.cells) out.push(c.map((v, i) => v + act.normal[i] * k));
       showGhost(out, out.length && W.getBlock(...act.from));
@@ -518,14 +531,14 @@ const makers = {
         if (a.n > 0) { const states = a.cells.map((c) => W.getBlock(...c)); for (let k = 1; k <= a.n; k++) a.cells.forEach((c, j) => { const p = c.map((v, i) => v + a.normal[i] * k); if (!W.getBlock(...p)) put([p], states[j]); }); }
         else for (let k = 0; k < -a.n; k++) put(a.cells.map((c) => c.map((v, i) => v - a.normal[i] * k)), null);
       });
-      blip("place", 0.6);
+      blip(a.n > 0 ? "extrude" : "sink");
     },
   },
   wire: {
     down() {
       const c = S.castComponents(W.rayAt(pointer.x, pointer.y));
       if (act) { if (c) this.end(c); else cancel(); return; }
-      if (c) { act = { kind: "wire", from: c.id, x: pointer.x, y: pointer.y }; select([c.id]); }
+      if (c) { act = { kind: "wire", from: c.id, x: pointer.x, y: pointer.y }; select([c.id]); blip("spool"); }
     },
     move() {
       const c = S.castComponents(W.rayAt(pointer.x, pointer.y));
@@ -553,43 +566,52 @@ function finishBox(a) {
   if (mode === "copy") {
     pasted = { size: r.hi.map((n, i) => n - r.lo[i] + 1), blocks: r.cells.map((c) => [c.map((n, i) => n - r.lo[i]), W.getBlock(...c)]).filter(([, s]) => s) };
     if (!pasted.blocks.length) return toast("There is nothing in this box");
-    settings.boxMode = "paste"; toast(`Copied ${pasted.blocks.length} blocks. Click to place them, R turns, Esc ends`); return;
+    settings.boxMode = "paste"; blip("copy"); toast(`Copied ${pasted.blocks.length} blocks. Click to place them, R turns, Esc ends`); return;
   }
   change(() => {
     if (mode === "clear") return put(r.cells.filter((c) => W.getBlock(...c)), null);
     const s = oriented(material(), a.hit);
     put(r.cells.filter((c) => mode === "fill" || (mode === "hollow" ? edge(c, [0, 1, 2]) : mode === "walls" ? edge(c, [0, 2]) : W.getBlock(...c))), s);
   });
-  blip(mode === "clear" ? "break" : "place", 0.6); clearGhost(); emit("boxed");
+  blip(mode === "clear" ? "clear" : "fill"); if (mode !== "clear") placed(material(), 0.8); clearGhost(); emit("boxed");
 }
 const pasteAt = () => { const hit = cast(); return hit && target(hit).map((n, i) => i === 1 ? n : n - Math.floor(pasted.size[i] / 2)); };
-function stamp() { const at = pasteAt(); if (at) { change(() => { for (const [c, s] of pasted.blocks) put([c.map((n, i) => n + at[i])], s); }); blip("place", 0.6); } }
+function stamp() { const at = pasteAt(); if (at) { change(() => { for (const [c, s] of pasted.blocks) put([c.map((n, i) => n + at[i])], s); }); blip("paste"); } }
 function turnPaste() {
+  blip("turn");
   const d = pasted.size[2], way = { north: "east", east: "south", south: "west", west: "north" };
   pasted.blocks = pasted.blocks.map(([c, s]) => { const { id, props } = mc.parseState(s), out = {}; for (const [k, v] of Object.entries(props)) out[way[k] || k] = k === "facing" ? way[v] || v : k === "axis" ? { x: "z", z: "x", y: "y" }[v] : v; return [[d - 1 - c[2], c[1], c[0]], mc.formatState(id, out)]; });
   pasted.size = [d, pasted.size[1], pasted.size[0]];
 }
 
-const readout = (text) => { $("#readout").textContent = text; };
+let read = "";
+const readout = (text) => { if (text !== read) $("#readout").textContent = read = text; };
 on("pace", () => { readout(`Speed ${W.eye.pace.toFixed(1)}`); });
 
 addEventListener("pointerdown", (e) => { gizmo.enabled = e.button === 0; }, true);      // the right button turns the camera
 canvas.addEventListener("pointerdown", (e) => {
   pointer = { x: e.clientX, y: e.clientY };
-  if (e.button === 1) { e.preventDefault(); const hit = cast(); if (hit) hold("block:" + mc.parseState(hit.state || "grass_block").id.replace("wall_torch", "torch")); return; }
+  if (e.button === 1) { e.preventDefault(); const hit = cast(); if (hit) blip("pick"); if (hit) hold("block:" + mc.parseState(hit.state || "grass_block").id.replace("wall_torch", "torch")); return; }
   if (e.button !== 0 || W.eye.turning || !app.scene || (tool === "select" && gizmo.axis)) return;
   try { canvas.setPointerCapture(e.pointerId); } catch { /* a pointer that is gone */ }
   makers[tool].down(e);
 });
 canvas.addEventListener("pointermove", (e) => {
-  over = true;
-  if (W.eye.turning || !app.scene || gizmo.dragging) return;
+  over = true; moved = e;
+});
+// A mouse reports up to a thousand times a second; the tools look once for each picture.
+let moved = null;
+function follow() {
+  const e = moved;
+  moved = null;
+  if (!e || W.eye.turning || !app.scene || gizmo.dragging) return;
   pointer = { x: e.clientX, y: e.clientY };
   makers[tool].move(e);
   if (!act && tool !== "select") { const hit = cast(); readout(hit ? `${hit.cell.join(" ")}${hit.state ? "  " + mc.nameOf(hit.state) : ""}` : ""); }
-});
-canvas.addEventListener("pointerup", (e) => { if (e.button !== 0 || gizmo.dragging || !app.scene) return; pointer = { x: e.clientX, y: e.clientY }; makers[tool].up(e); });
-canvas.addEventListener("pointerleave", () => { over = false; if (!act) { clearGhost(); S.hover(null); } });
+}
+W.eachFrame(follow);
+canvas.addEventListener("pointerup", (e) => { if (e.button !== 0 || gizmo.dragging || !app.scene) return; follow(); pointer = { x: e.clientX, y: e.clientY }; makers[tool].up(e); });
+canvas.addEventListener("pointerleave", () => { over = false; if (!act) moved = null; if (!act) { clearGhost(); S.hover(null); } });
 canvas.addEventListener("dblclick", () => { if (tool === "select" && S.selected.size) focusSelection(); });
 on("context", (e) => {
   pointer = { x: e.clientX, y: e.clientY };
@@ -621,10 +643,10 @@ addEventListener("keydown", (e) => {
   const mod = e.ctrlKey || e.metaKey, step = e.shiftKey ? 0.5 : 1;
   const found = mod ? { KeyZ: e.shiftKey ? redo : undo, KeyY: redo, KeyC: copy, KeyV: () => clipboard && duplicate([1, 0, 1], clipboard), KeyD: () => duplicate(), KeyA: () => { setTool("select"); select(app.scene.components.map((c) => c.id)); } }[e.code]
     : W.eye.turning ? null : {
-      ...Object.fromEntries(Object.entries(TOOLS).map(([t, [, k]]) => ["Key" + k, () => { setTool(t); blip("tick"); }])),
+      ...Object.fromEntries(Object.entries(TOOLS).map(([t, [, k]]) => ["Key" + k, () => { setTool(t); blip("tool", TONES[t]); }])),
       ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => ["Digit" + (i + 1), () => choose(i)])),
       Delete: remove, Backspace: remove, KeyF: focusSelection, Escape: () => act || settings.boxMode === "paste" ? cancel() : select([]),
-      KeyR: () => { if (settings.boxMode === "paste") return turnPaste(); if (S.selected.size) { change(() => { for (const id of S.selected) find(id).yaw = (find(id).yaw + (e.shiftKey ? 315 : 45)) % 360; }); blip("tick", 1.3); emit("selection"); } },
+      KeyR: () => { if (settings.boxMode === "paste") return turnPaste(); if (S.selected.size) { change(() => { for (const id of S.selected) find(id).yaw = (find(id).yaw + (e.shiftKey ? 315 : 45)) % 360; }); blip("turn"); emit("selection"); } },
       ArrowLeft: () => nudge(-step, 0, 0), ArrowRight: () => nudge(step, 0, 0), ArrowUp: () => nudge(0, 0, -step), ArrowDown: () => nudge(0, 0, step), PageUp: () => nudge(0, step, 0), PageDown: () => nudge(0, -step, 0),
     }[e.code];
   if (found) { e.preventDefault(); found(); }
@@ -647,12 +669,12 @@ export function draggable(e, thing) {
       document.querySelectorAll(".slot.over").forEach((s) => s.classList.remove("over"));
       const under = document.elementFromPoint(m.clientX, m.clientY);
       under?.closest?.(".slot")?.classList.add("over");
-      if (under === canvas) { pointer = { x: m.clientX, y: m.clientY }; const hit = cast(); if (hit) { const p = thing.startsWith("block:") ? target(hit) : standing(hit).map(Math.floor); showFrame(p, p, "--second"); } } else frameLines.visible = false;
+      if (under === canvas) { pointer = { x: m.clientX, y: m.clientY }; const hit = cast(); if (hit) { const p = thing.startsWith("block:") ? target(hit) : standing(hit).map(Math.floor); showFrame(p, p, "--second"); } } else frameLines.hide();
     };
     const up = (u) => {
       removeEventListener("pointermove", move); removeEventListener("pointerup", up);
       if (!picture) return hold(thing);
-      picture.remove(); frameLines.visible = false;
+      picture.remove(); frameLines.hide();
       const under = document.elementFromPoint(u.clientX, u.clientY), slot = under?.closest?.(".slot");
       if (slot) return hold(thing, +slot.dataset.slot);
       if (under === canvas) { pointer = { x: u.clientX, y: u.clientY }; const i = thing.indexOf(":"); useThing({ kind: thing.slice(0, i), id: thing.slice(i + 1) }, cast()); if (!thing.startsWith("block:")) setTool("select"); }

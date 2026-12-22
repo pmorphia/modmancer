@@ -1,6 +1,7 @@
 // The scene's components as they stand in the world, and the wires between them.
 import * as THREE from "three";
-import { app, $, h, on, styled, calm } from "./util.js";
+import { app, $, h, on, styled, calm, tint } from "./util.js";
+import { Outline } from "./outline.js";
 import * as mc from "./mc.js";
 import * as W from "./world.js";
 import { TYPES } from "./components.js";
@@ -10,8 +11,7 @@ export const views = new Map();          // component id → { group, component,
 export const selected = new Set();
 const root = new THREE.Group(), wireRoot = new THREE.Group();
 W.scene.add(root, wireRoot);
-const accent = () => new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue("--accent").trim());
-const second = () => new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue("--second").trim());
+const accent = () => new THREE.Color(tint("--accent")), second = () => new THREE.Color(tint("--second"));
 
 // How a component's region reaches: [width, height, depth], standing on its position.
 export function extent(c) {
@@ -30,9 +30,9 @@ const areaMaterial = new THREE.ShaderMaterial({
   fragmentShader: `varying vec3 p, s; uniform vec3 color; uniform float time;
     void main() {
       vec3 e = s - abs(p); float near = min(max(e.x, e.y), min(max(e.y, e.z), max(e.x, e.z)));
-      float edge = step(near, 0.045);
+      float edge = step(near, 0.07);
       float climb = step(0.88, fract((floor((p.y + s.y) * 8.0) / 8.0 - time * 0.45) * 0.6));
-      gl_FragColor = vec4(color, 0.09 + edge * 0.75 + climb * 0.12);
+      gl_FragColor = vec4(color, 0.1 + edge * 0.88 + climb * 0.14);
       #include <colorspace_fragment>
     }`,
 });
@@ -110,6 +110,7 @@ async function dress(view) {
   view.hit.scale.set(wide, height, wide); view.hit.position.y = height / 2; view.hit.userData.id = c.id;
   view.group.add(view.hit);
   view.look = JSON.stringify([c.type, c.props]);
+  W.shade(); W.stir();
 }
 
 export function sync() {
@@ -130,6 +131,7 @@ export function sync() {
   }
   for (const [id, v] of views) if (!there.has(id)) { root.remove(v.group); v.label.remove(); views.delete(id); selected.delete(id); }
   drawWires();
+  W.shade();
 }
 export const redress = () => { for (const v of views.values()) { v.look = ""; } sync(); };
 
@@ -187,22 +189,34 @@ export function looseWire(from, to) {
 
 // Picking and marking ----------------------------------------------------------------------
 
-const outline = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ depthTest: false, transparent: true }));
-outline.renderOrder = 9; outline.frustumCulled = false;
-W.scene.add(outline);
+const outline = new Outline(W.scene, 3.2, 9);
 export let hovered = null;
 export const hover = (id) => { hovered = id; };
 function corners(list, x0, y0, z0, x1, y1, z1) {
   const k = 0.28;
   for (const [x, sx] of [[x0, 1], [x1, -1]]) for (const [y, sy] of [[y0, 1], [y1, -1]]) for (const [z, sz] of [[z0, 1], [z1, -1]])
-    list.push(x, y, z, x + sx * k * Math.min(1, x1 - x0), y, z, x, y, z, x, y + sy * k * Math.min(1, y1 - y0), z, x, y, z, x, y, z + sz * k * Math.min(1, z1 - z0));
+  for (const [i, s, size, p] of [[0, sx, x1 - x0, x], [1, sy, y1 - y0, y], [2, sz, z1 - z0, z]]) {
+      const a = [x, y, z], b = [x, y, z], end = p + s * k * Math.min(1, size);
+      a[i] = Math.min(p, end); b[i] = Math.max(p, end);
+      list.push(...a, ...b);
+    }
 }
 
 export function castComponents(caster) {
-  const hits = caster.intersectObjects([...views.values()].map((v) => v.hit).filter(Boolean), false);
+  const things = [];
+  for (const v of views.values()) if (v.hit) things.push(v.hit);
+  const hits = caster.intersectObjects(things, false);
   return hits[0] ? { id: hits[0].object.userData.id, distance: hits[0].distance } : null;
 }
 
+// Moves a label, and leaves the page alone when it is where it was.
+function label(e, show, s, up) {
+  const to = show ? `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, ${up})` : "";
+  if (e.at_ === to) return;
+  if (!to !== !e.at_ || e.at_ === undefined) e.style.display = show ? "" : "none";
+  if (to) e.style.transform = to;
+  e.at_ = to;
+}
 let clock = 0;
 const at = new THREE.Vector3();
 W.eachFrame((dt, time) => {
@@ -213,7 +227,8 @@ W.eachFrame((dt, time) => {
   for (const [id, v] of views) {
     const age = time - v.born, k = age > 1.2 ? 1 : 1 - Math.exp(-age * 7) * Math.cos(age * 15);
     v.group.scale.setScalar(Math.max(0.001, k));
-    v.creature?.userData.animate(time, W.camera, dt);
+    const away = v.group.position.distanceTo(W.camera.position);
+    if (away < 70) v.creature?.userData.animate(time, W.camera, dt);
     v.group.children[0]?.children.forEach((o) => {
       if (o.userData.spin) { o.rotation.y = time * 1.1 + v.group.id; o.position.y += Math.sin(time * 2 + v.group.id) * 0.0018; }
       if (o.userData.face) { o.getWorldPosition(at); o.rotation.set(0, Math.atan2(W.camera.position.x - at.x, W.camera.position.z - at.z) - v.group.rotation.y, 0); }
@@ -223,23 +238,20 @@ W.eachFrame((dt, time) => {
     at.set(x, y + v.height + 0.3, z);
     const far = at.distanceTo(W.camera.position), s = W.toScreen(at);
     const show = !s.behind && (on_ || hovered === id || (app.settings.names !== false && far < 16));
-    v.label.style.display = show ? "" : "none";
-    if (show) { v.label.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, -100%)`; v.label.classList.toggle("on", on_); }
+    label(v.label, show, s, "-100%");
+    if (show && v.lit !== on_) { v.lit = on_; v.label.classList.toggle("on", on_); }
   }
   for (const w of wires) {
     w.mesh.material.uniforms.time.value = time;
     if (w.scroll) w.scroll.rotation.y = time;
     const near = selected.has(w.link.from) || selected.has(w.link.to), s = W.toScreen(w.middle);
-    w.label.style.display = near && !s.behind ? "" : "none";
-    if (near) w.label.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, -50%)`;
+    label(w.label, near && !s.behind, s, "-50%");
   }
   if (loose) loose.material.uniforms.time.value = time;
-  outline.geometry.dispose();
-  outline.geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(list, 3));
-  outline.material.color.copy(accent_);
+  outline.edges(list);
 });
 const accent_ = new THREE.Color();
-const refresh = () => accent_.copy(accent());
+const refresh = () => { accent_.copy(accent()); outline.color(accent_); };
 refresh();
 on("theme", refresh);
 export { hasModel };

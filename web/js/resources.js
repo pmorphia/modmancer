@@ -1,6 +1,6 @@
 // The mod's files: a pixel editor for textures, sounds, and a text editor for everything else.
 import * as THREE from "three";
-import { app, api, $, h, icon, on, emit, toast, ask, confirm, menu, debounce, animate, clamp, blip, typing, projectUrl, pretty, calm } from "./util.js";
+import { app, api, $, h, icon, on, emit, toast, ask, confirm, menu, debounce, animate, clamp, blip, tint, typing, projectUrl, pretty, calm } from "./util.js";
 import * as mc from "./mc.js";
 import * as E from "./editor.js";
 import { choose, refreshLibrary } from "./panels.js";
@@ -67,7 +67,7 @@ const base64 = async (blob) => { const url = await new Promise((done) => { const
 async function remove(path) {
   if (!await confirm("Delete this file?", `${path} is removed from the project for good.`, "Delete it")) return;
   if (open === path) { closeOpen(false); closeOpen = () => {}; open = null; }
-  try { await api("file/delete", { path }); await refresh(); draw(); blip("break"); } catch (e) { toast(e.message, "bad"); }
+  try { await api("file/delete", { path }); await refresh(); draw(); blip("remove"); } catch (e) { toast(e.message, "bad"); }
 }
 async function rename(path) {
   const v = await ask("Rename", [{ key: "to", label: "New name", value: path, check: (n) => n && n !== path ? "" : "Choose another name" }], "Rename");
@@ -210,7 +210,7 @@ async function openPicture(path) {
   const snapshot = () => g.getImageData(0, 0, w, hh);
   const keep = () => { past.push(snapshot()); if (past.length > 100) past.shift(); future = []; };
   const put = (d) => { if (d.width !== w || d.height !== hh) { canvas.width = w = d.width; canvas.height = hh = d.height; fit(); } g.putImageData(d, 0, 0); changed(); };
-  const undo = () => { if (past.length) { future.push(snapshot()); put(past.pop()); blip("tick", 0.7); } }, redo = () => { if (future.length) { past.push(snapshot()); put(future.pop()); blip("tick", 1.2); } };
+  const undo = () => { if (past.length) { future.push(snapshot()); put(past.pop()); blip("undo"); } }, redo = () => { if (future.length) { past.push(snapshot()); put(future.pop()); blip("redo"); } };
   const store = debounce(async () => { try { await upload(path, canvas); stamps[path] = Date.now(); if ($("#file-list")) drawList(); } catch (e) { toast(e.message, "bad"); } }, 500);
   const changed = () => { dirty = true; if (texture) { const copy = h("canvas", { width: w, height: hh }); copy.getContext("2d").drawImage(canvas, 0, 0); mc.setOwn(texture, copy); } store(); drawUsed(); };
 
@@ -226,7 +226,7 @@ async function openPicture(path) {
   function drawOver(cells = []) {
     o.clearRect(0, 0, w * zoom, hh * zoom);
     if (zoom >= 8) { o.fillStyle = "rgba(128,128,128,.28)"; for (let x = 1; x < w; x++) o.fillRect(x * zoom, 0, x % 8 ? 0.5 : 1.5, hh * zoom); for (let y = 1; y < hh; y++) o.fillRect(0, y * zoom, w * zoom, y % 8 ? 0.5 : 1.5); }
-    if (brush.mirror) { o.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--accent"); o.fillRect(w * zoom / 2 - 1, 0, 2, hh * zoom); }
+    if (brush.mirror) { o.fillStyle = tint("--accent"); o.fillRect(w * zoom / 2 - 1, 0, 2, hh * zoom); }
     o.fillStyle = hex(brush.color); for (const [x, y] of cells) for (const px of brush.mirror ? [x, w - 1 - x] : [x]) o.fillRect(px * zoom, y * zoom, zoom, zoom);
     if (hoverAt && !act) for (const px of brush.mirror ? [hoverAt[0], w - 1 - hoverAt[0]] : [hoverAt[0]]) { o.lineWidth = 2; o.strokeStyle = "#000"; o.strokeRect(px * zoom - 1, hoverAt[1] * zoom - 1, zoom + 2, zoom + 2); o.strokeStyle = "#fff"; o.strokeRect(px * zoom + 1, hoverAt[1] * zoom + 1, zoom - 2, zoom - 2); }
   }
@@ -247,20 +247,21 @@ async function openPicture(path) {
     const color = [...brush.color], mine = act = { kind: "pour" };
     let i = 0;
     const step = () => { const n = calm() ? rings.length : Math.max(1, Math.ceil(rings.length / 18)); for (let k = 0; k < n && i < rings.length; k++) for (const p of rings[i++]) dot(...p, color); if (i < rings.length && live) requestAnimationFrame(step); else { if (act === mine) act = null; changed(); } };
-    step(); blip("place", 0.8);
+    step(); blip("pour");
   }
   easel.addEventListener("pointerdown", (e) => {
     if (act) return;
     easel.setPointerCapture(e.pointerId);
     if (e.button) { act = { kind: "pan", x: e.clientX - panX, y: e.clientY - panY }; return; }
     const p = pixel(e), inside = p[0] >= 0 && p[1] >= 0 && p[0] < w && p[1] < hh, tool = e.altKey ? "pick" : brush.tool;
-    if (tool === "pick") { if (inside) { const c = at(...p); if (c[3]) setColor(c); act = { kind: "pick" }; } return; }
+    if (tool === "pick") { if (inside) { const c = at(...p); if (c[3]) { setColor(c); blip("pick"); } act = { kind: "pick" }; } return; }
     if (tool === "fill") { if (inside) { keep(); pour(...p); } return; }
     keep();
     act = { kind: tool, from: p, last: p, old: snapshot(), done: new Set() };
     stroke(e, p);
   });
   function stroke(e, p) {
+    blip({ pencil: "dot", eraser: "erase", shade: "shade", move: "notch" }[act.kind] || "stretch", 0.85 + (1 - clamp(p[1] / hh, 0, 1)) * 0.5);
     if (act.kind === "pencil" || act.kind === "eraser") { for (const c of lineOf(act.last, p)) dot(...c, act.kind === "eraser" ? [0, 0, 0, 0] : brush.color); act.last = p; }
     else if (act.kind === "shade") { for (const c of lineOf(act.last, p)) if (!act.done.has(c.join())) { act.done.add(c.join()); shade(...c, e.shiftKey); } act.last = p; }
     else if (act.kind === "move") { const dx = ((p[0] - act.from[0]) % w + w) % w, dy = ((p[1] - act.from[1]) % hh + hh) % hh, t = h("canvas", { width: w, height: hh }); t.getContext("2d").putImageData(act.old, 0, 0); g.clearRect(0, 0, w, hh); for (const x of [dx, dx - w]) for (const y of [dy, dy - hh]) g.drawImage(t, x, y); dirty = true; }
@@ -269,7 +270,8 @@ async function openPicture(path) {
   easel.addEventListener("pointermove", (e) => {
     const p = pixel(e);
     if (act?.kind === "pan") { panX = e.clientX - act.x; panY = e.clientY - act.y; return place(); }
-    if (act?.from) return stroke(e, p);
+    if (act?.from) { if (p.join() === act.last_) return; act.last_ = p.join(); return stroke(e, p); }
+    if (p.join() === hoverAt?.join()) return;
     hoverAt = p[0] >= 0 && p[1] >= 0 && p[0] < w && p[1] < hh ? p : null;
     drawOver();
   });
@@ -286,14 +288,14 @@ async function openPicture(path) {
   const slide = (e) => { const r = sv.getBoundingClientRect(); brush.hsv = [brush.hsv[0], clamp((e.clientX - r.x) / r.width, 0, 1), 1 - clamp((e.clientY - r.y) / r.height, 0, 1)]; brush.color = fromHsv(brush.hsv); paintColor(); };
   sv.addEventListener("pointerdown", (e) => { sv.setPointerCapture(e.pointerId); slide(e); });
   sv.addEventListener("pointermove", (e) => sv.hasPointerCapture(e.pointerId) && slide(e));
-  const swatch = (c) => h("button", { title: c, "aria-label": c, style: { background: c }, onclick: () => { setColor(fromHex(c)); blip("tick"); } });
+  const swatch = (c) => h("button", { title: c, "aria-label": c, style: { background: c }, onclick: () => { setColor(fromHex(c)); blip("color", 0.8 + (c.charCodeAt(1) + c.charCodeAt(3)) % 20 / 40); } });
   function drawUsed() { const d = snapshot().data, n = new Map(); for (let i = 0; i < d.length; i += 4) if (d[i + 3]) { const k = hex([d[i], d[i + 1], d[i + 2]]); n.set(k, (n.get(k) || 0) + 1); } used.replaceChildren(...[...n].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([c]) => swatch(c))); }
   function setTool(t) { brush.tool = t; drawRail(); }
   function drawRail() {
-    rail.replaceChildren(...RAIL.map(([t, label, k]) => h("button", { title: `${label} (${k})`, "aria-label": label, "aria-pressed": brush.tool === t, onclick: () => { setTool(t); blip("tick"); } }, icon(t))), h("hr"),
+    rail.replaceChildren(...RAIL.map(([t, label, k]) => h("button", { title: `${label} (${k})`, "aria-label": label, "aria-pressed": brush.tool === t, onclick: () => { setTool(t); blip("tool", 1.1); } }, icon(t))), h("hr"),
       h("button", { title: "Mirror (M)", "aria-label": "Mirror", "aria-pressed": brush.mirror, onclick: mirror }, icon("mirror")), h("button", { title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: undo }, icon("undo")), h("button", { title: "Redo (Ctrl+Y)", "aria-label": "Redo", onclick: redo }, icon("redo")));
   }
-  const mirror = () => { brush.mirror = !brush.mirror; drawRail(); drawOver(); };
+  const mirror = () => { brush.mirror = !brush.mirror; blip(brush.mirror ? "on" : "off"); drawRail(); drawOver(); };
   const thing = app.scene.content.find((c) => c.name === name && (c.kind === "block") === !!block);
   const number = (key, label, more) => h("label.row", h("span", label), h("input", { type: "number", value: thing[key], step: "any", min: 0, ...more, onchange: (e) => E.change(() => { thingNow()[key] = clamp(+e.target.value || 0, 0, more?.max ?? 1e6); }) }));
   const select = (key, label, list) => h("label.row", h("span", label), h("select", { onchange: (e) => E.change(() => { thingNow()[key] = e.target.value; }) }, list.map((v) => h("option", { value: v, selected: thing[key] === v }, pretty(v)))));
@@ -322,12 +324,12 @@ async function openPicture(path) {
   stage.addEventListener("pointerdown", (e) => { held = [e.clientX, e.clientY]; stage.setPointerCapture(e.pointerId); });
   stage.addEventListener("pointermove", (e) => { if (!held) return; spin = (e.clientX - held[0]) * 0.8; turn += (e.clientX - held[0]) * 0.012; tilt = clamp(tilt + (e.clientY - held[1]) * 0.01, -1.2, 1.2); held = [e.clientX, e.clientY]; });
   stage.addEventListener("pointerup", () => { held = null; });
-  let before = performance.now();
+  let before = performance.now(), skip = 0;
   (function tick(t) {
     if (!live) return;
     requestAnimationFrame(tick);
+    if (app.tab !== "resources" || (!held && !dirty && ++skip % 2)) return;
     const dt = Math.min(0.05, (t - before) / 1000); before = t;
-    if (app.tab !== "resources") return;
     if (dirty && w && hh) {
       dirty = false; map.dispose(); map.needsUpdate = true;
       if (!block) { for (const m of [...holder.children]) { m.geometry.dispose(); holder.remove(m); } const m = mc.slab(canvas); m.scale.setScalar(1.35); holder.add(m); }

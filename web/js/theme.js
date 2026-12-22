@@ -17,7 +17,7 @@ export function setTheme(name, x = innerWidth / 2, y = 0, save = true) {
   const root = document.documentElement;
   if (turning || root.dataset.theme === name) return;
   const change = () => { root.dataset.theme = name; mark(); emit("theme", name); };
-  if (save) { setSetting("theme", name); blip("tab", name === "noon" ? 1.5 : name === "dusk" ? 1.1 : 0.8); emit("ripple"); }
+  if (save) { setSetting("theme", name); blip(name); emit("ripple"); }
   if (!save || calm() || !document.startViewTransition) return change();
   turning = true;
   const columns = Math.ceil(innerWidth / TILE), rows = Math.ceil(innerHeight / TILE);
@@ -51,7 +51,7 @@ export function setTheme(name, x = innerWidth / 2, y = 0, save = true) {
   transition.finished.finally(() => { turning = false; root.style.removeProperty("--tiles"); });
 }
 
-let needle;
+let needle, roll = () => {}, rolling = false;
 const angle = new Spring(0, 90, 11);
 // The dial in the corner: four times of day on a small sky, with the sun where it stands.
 export function buildDial() {
@@ -70,15 +70,21 @@ export function buildDial() {
   });
   mark();
   angle.value = angle.target;
-  let last = performance.now(), first = true;
-  (function tick(now) {
+  roll = () => {                           // runs only while the sun moves
+   if (rolling) return;
+   rolling = true;
+   let last = performance.now(), first = true;
+   (function tick(now) {
     if (first || !angle.still) { first = false; angle.step((now - last) / 1000); needle.style.transform = `translate(${angle.value * 26 + 6}px, ${Math.sin(angle.value * 2.1 + 0.4) * -5}px) rotate(${angle.value * 90}deg)`; }
     last = now;
-    requestAnimationFrame(tick);
-  })(last);
+    if (first || !angle.still) requestAnimationFrame(tick); else rolling = false;
+   })(last);
+  };
+  roll();
 }
 function mark() {
   const name = document.documentElement.dataset.theme;
   angle.target = Object.keys(THEMES).indexOf(name) + (angle.still ? 0.0001 : 0);
   for (const b of document.querySelectorAll("#sky-dial button")) { b.setAttribute("aria-checked", b.dataset.key === name); b.tabIndex = b.dataset.key === name ? 0 : -1; }
+  roll();
 }

@@ -41,6 +41,11 @@ with Modmancer.
 | Ctrl + Z, Y, C, V, D, A | undo, redo, copy, paste, duplicate, all |
 | F, F5 | look closely, play |
 
+Drag the edge of a sidebar, or of the output, to resize it; double-click the edge for the usual size.
+
+How fast the camera turns, the sounds, and their loudness are under **Mod**. While the game is in front,
+the editor draws only once a second, so that the game gets the graphics card.
+
 ## What it writes
 
 Your mod stays an ordinary Flint project. Modmancer adds
@@ -62,6 +67,8 @@ the player's name.
 - The scene is built when it changed since the world last saw it. Blocks that players changed there
   are built over; those outside it stay.
 - The ground itself cannot be dug in the editor.
+- While you try a mod, slimes do not appear by themselves, and those already in the test world are
+  removed once. Slimes that your mod makes stay. The finished mod changes nothing about slimes.
 - Sounds other than `.ogg` are converted with `ffmpeg`, if it is installed.
 
 ## Inside
