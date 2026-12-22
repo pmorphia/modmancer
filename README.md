@@ -23,7 +23,7 @@ with Modmancer.
 **Alt+1** to **Alt+4** there.
 
 - **Editor**: the scene. The library on the right has *Components* (mobs, villagers, loot, shops,
-  text, triggers, timers, teleporters, and more), *Blocks*, *Items*, and *Scripts*. Drag anything into
+  text, triggers, timers, teleporters, and more), *Blocks*, *Items*, *Variables*, and *Scripts*. Drag anything into
   the world, or into the hotbar. An item in the world becomes an item spawn, and a function becomes a
   Runner that gives it its position.
 - **Scripts**: Blockly blocks for all of Flint, made from Flint's own reference, with the Flywheel
@@ -36,12 +36,50 @@ with Modmancer.
 | Right button, W A S D, Space, Shift | look, fly, up, down; the wheel while turning sets the speed |
 | Q E B N L G C | select, place, box, brush, line, push and pull, connect |
 | 1 to 9, wheel, middle button | hotbar, next slot, pick a block |
-| Ctrl or Shift + click, drag over the ground | select several |
-| R, arrows, Page Up and Down, Del | turn, move (Shift: half a block), delete |
+| click, Ctrl + click, Shift + click | select a component or a block, one more, every block up to there |
+| drag over the ground, double-click a block | select what is in the frame, all blocks of its kind that hang together |
+| R, arrows, Page Up and Down, Del | turn, move (Shift: half a block, for components), delete |
 | Ctrl + Z, Y, C, V, D, A | undo, redo, copy, paste, duplicate, all |
 | F, F5 | look closely, play |
+| O | the lines around blocks |
 
 Drag the edge of a sidebar, or of the output, to resize it; double-click the edge for the usual size.
+
+The eye at the top has what makes the editor easier to look at: how strong the lines around blocks
+are, light, haze, the width of view, thickness and color of outlines, text size, contrast, plain
+letters, and less movement.
+
+The lightning bolt beside **Play** keeps the game loaded in the background, without a window, and
+loads it again after every change; Play then shows it at once. It needs Flint alpha-5 and about
+1.5 GB of memory while it waits.
+
+## Variables
+
+Write `{name}` in any text, or drag a variable onto any property: a number, a switch, a choice, an
+item. The *Variables* page lists everything a name can stand for:
+
+- variables made there: a number, a text, or yes or no, for everyone or for each player, kept or not
+  when the world closes. The *Variables* blocks of scripts read and change them;
+- variables at the top of your scripts and of your main file, and numbers saved for each player;
+- functions that give something back, such as the block *value … is …*. They are called whenever
+  the value is needed;
+- counters of the scene, by their name, and `{player}`, `{players}`, `{target}`, `{x}`, `{y}`, `{z}`.
+
+If two files have the same name, the second one's is called `file.name`. Floating texts and boss
+bars change as soon as the value does; a floating text is about the player who is nearest.
+
+## Scripts and blocks
+
+Drag a script onto a property and it decides the value, onto something that happens (*When…*) and it
+is called then, onto a component or a block, or onto the ground, where it becomes a Runner.
+
+Blocks can be *Protected*, *Locked*, *Bouncy*, *Painful*, or *Crumbling*: drag one of these onto a
+block, or select many blocks and switch it on for all. Blocks can also be at either end of a wire: when a
+player right-clicks, breaks, or steps on them, and to be taken away or put back.
+
+**Connect** (C) opens two panels: what happens on the left, what to do on the right. Drag wires from
+one to the other, as many as you like, and click a wire to cut it. With the keyboard: Enter on one
+side, arrows, Enter on the other.
 
 How fast the camera turns, the sounds, and their loudness are under **Mod**. While the game is in front,
 the editor draws only once a second, so that the game gets the graphics card.
@@ -67,6 +105,8 @@ the player's name.
 - The scene is built when it changed since the world last saw it. Blocks that players changed there
   are built over; those outside it stay.
 - The ground itself cannot be dug in the editor.
+- *Protected* stops players, not explosions or commands.
+- Where a component stands and which way it faces are fixed; variables do not move it.
 - While you try a mod, slimes do not appear by themselves, and those already in the test world are
   removed once. Slimes that your mod makes stay. The finished mod changes nothing about slimes.
 - Sounds other than `.ogg` are converted with `ffmpeg`, if it is installed.

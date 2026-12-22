@@ -293,31 +293,44 @@ export function bake(state) {
 }
 const area = (p) => { const a = [p[3] - p[0], p[4] - p[1], p[5] - p[2]], b = [p[9] - p[0], p[10] - p[1], p[11] - p[2]]; return Math.hypot(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]); };
 
+// Where a corner is on its face, and how large the face is, both in blocks: enough to draw a line
+// along the edges. Leaning faces, as of flowers, and very thin ones have none.
+export function rimOf(q, v) {
+  if (!q.rim) {
+    const p = q.points, side = (i) => Math.hypot(p[i] - p[0], p[i + 1] - p[1], p[i + 2] - p[2]), a = side(3), b = side(9);
+    q.rim = Math.max(...q.normal.map(Math.abs)) > 0.99 && Math.min(a, b) > 0.12 ? [a, b] : [0, 0];
+  }
+  const [a, b] = q.rim;
+  return [v === 1 || v === 2 ? a : 0, v > 1 ? b : 0, a, b];
+}
+
 export function geometryOf(state, center = true) {
   const { quads } = bake(state), g = new THREE.BufferGeometry(), o = center ? 0.5 : 0;
-  const position = [], normal = [], uv = [], layer = [], color = [], cell = [], index = [];
+  const position = [], normal = [], uv = [], layer = [], color = [], cell = [], rim = [], index = [];
   quads.forEach((q, i) => {
     for (let v = 0; v < 4; v++) {
       position.push(q.points[v * 3] - o, q.points[v * 3 + 1] - o, q.points[v * 3 + 2] - o); normal.push(...q.normal);
-      uv.push(q.uvs[v * 2], q.uvs[v * 2 + 1]); layer.push(q.layer); color.push(...q.tint); cell.push(0, 0, 0);
+      uv.push(q.uvs[v * 2], q.uvs[v * 2 + 1]); layer.push(q.layer); color.push(...q.tint); cell.push(0, 0, 0); rim.push(...rimOf(q, v));
     }
     index.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4, i * 4 + 2, i * 4 + 3);
   });
   const set = (name, list, n) => g.setAttribute(name, new THREE.Float32BufferAttribute(list, n));
-  set("position", position, 3); set("normal", normal, 3); set("uv", uv, 2); set("layer", layer, 1); set("color", color, 3); set("cell", cell, 3);
+  set("position", position, 3); set("normal", normal, 3); set("uv", uv, 2); set("layer", layer, 1); set("color", color, 3); set("cell", cell, 3); set("rim", rim, 4);
   g.setIndex(index);
   return g;
 }
 
 // Block faces take their picture from the array; `wave` moves whole blocks: they rise into place
 // when a scene opens, and a ripple runs through them when the time of day changes.
+// `edges`: how strong the faint lines around blocks are, and from which brightness they are dark.
+export const edges = { power: { value: 0.35 }, split: { value: 0.06 }, width: { value: 1 } };
 export const wave = { center: { value: new THREE.Vector3() }, reveal: { value: 0 }, ripple: { value: -100 } };
-function hook(material, depth) {
+function hook(material, depth, power = edges.power) {
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, { blocks: { value: array }, waveCenter: wave.center, waveReveal: wave.reveal, waveRipple: wave.ripple });
-    shader.vertexShader = "attribute float layer; attribute vec3 cell; varying float vLayer; varying vec2 vPicture; uniform vec3 waveCenter; uniform float waveReveal; uniform float waveRipple;\n" +
+    Object.assign(shader.uniforms, { blocks: { value: array }, waveCenter: wave.center, waveReveal: wave.reveal, waveRipple: wave.ripple, edgePower: power, edgeSplit: edges.split, edgeWidth: edges.width });
+    shader.vertexShader = "attribute float layer; attribute vec3 cell; attribute vec4 rim; varying vec4 vRim; varying float vLayer; varying vec2 vPicture; uniform vec3 waveCenter; uniform float waveReveal; uniform float waveRipple;\n" +
       shader.vertexShader.replace("#include <begin_vertex>", `#include <begin_vertex>
-        vLayer = layer; vPicture = uv;
+        vLayer = layer; vPicture = uv; vRim = rim;
         #ifdef USE_INSTANCING
           vec3 waveAt = instanceMatrix[3].xyz;
         #else
@@ -328,8 +341,19 @@ function hook(material, depth) {
         transformed.y -= waveK * waveK * waveK * 26.0;
         float waveR = waveD - waveRipple;
         transformed.y += exp(-waveR * waveR / 9.0) * 0.7;`);
-    shader.fragmentShader = "precision mediump sampler2DArray; uniform sampler2DArray blocks; varying float vLayer; varying vec2 vPicture;\n" +
-      shader.fragmentShader.replace("#include <map_fragment>", "vec4 blockTexel = texture(blocks, vec3(vPicture, floor(vLayer + 0.5))); diffuseColor *= blockTexel;");
+    shader.fragmentShader = "precision mediump sampler2DArray; uniform sampler2DArray blocks; uniform float edgePower, edgeSplit, edgeWidth; varying vec4 vRim; varying float vLayer; varying vec2 vPicture;\n" +
+      shader.fragmentShader.replace("#include <map_fragment>", "vec4 blockTexel = texture(blocks, vec3(vPicture, floor(vLayer + 0.5))); diffuseColor *= blockTexel;")
+        .replace("#include <opaque_fragment>", `#include <opaque_fragment>
+          if (edgePower > 0.0 && vRim.z != 0.0) {
+            // Lines keep their width on the screen, and fade where blocks get too small for them.
+            vec2 span = max(fwidth(vRim.xy), 1e-5), off = vRim.z < 0.0 ? 0.5 - abs(fract(vRim.xy) - 0.5) : min(vRim.xy, vRim.zw - vRim.xy);
+            vec2 lines = (1.0 - smoothstep(edgeWidth * 0.5, edgeWidth * 0.5 + 1.0, off / span)) * (1.0 - smoothstep(0.07, 0.3, span));
+            float line = max(lines.x, lines.y) * edgePower;
+            // Dark lines on light blocks, light lines on dark ones, judged by the whole picture.
+            float bright = dot(textureLod(blocks, vec3(vPicture, floor(vLayer + 0.5)), 8.0).rgb * vColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+            gl_FragColor.rgb = bright > edgeSplit ? gl_FragColor.rgb * (1.0 - line * 0.85) : mix(gl_FragColor.rgb, vec3(0.75, 0.85, 0.85), line * edgePower * 0.35);
+            gl_FragColor.a = max(gl_FragColor.a, line * 0.8);
+          }`);
   };
   material.customProgramCacheKey = () => depth ? "block-depth" : "block";
   return material;
@@ -338,7 +362,7 @@ export const solid = hook(new THREE.MeshLambertMaterial({ vertexColors: true, al
 export const clear = hook(new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
 export const ghost = hook(new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.55, depthWrite: false }));
 export const depth = hook(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, alphaTest: 0.3 }), true);
-const still = hook(new THREE.MeshLambertMaterial({ vertexColors: true, alphaTest: 0.1, side: THREE.DoubleSide }));
+const still = hook(new THREE.MeshLambertMaterial({ vertexColors: true, alphaTest: 0.1, side: THREE.DoubleSide }), false, { value: 0 });     // pictures of blocks have no lines
 
 // Icons ------------------------------------------------------------------------------------
 

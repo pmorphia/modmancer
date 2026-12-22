@@ -5,6 +5,7 @@ import * as mc from "./mc.js";
 import { choose as choosePicture } from "./panels.js";
 import { TYPES } from "./components.js";
 import { save as saveScene } from "./editor.js";
+import { editVariable } from "./vars.js";
 import { codeEditor } from "./code.js";
 import { generate, EVENTS, SIGNATURES, ARGS } from "./generate.js";
 
@@ -13,7 +14,7 @@ let workspace = null, open = null, code = null, functions = null, toolbox, loadi
 
 const CHECKS = { int: "Number", double: "Number", string: "String", bool: "Boolean", Player: ["Player", "Entity"], Entity: ["Entity", "Player"], Place: ["Place"], World: ["World"], Stack: ["Stack"], Menu: ["Menu"] };
 const OUTPUT = { int: "Number", double: "Number", string: "String", bool: "Boolean", Player: "Player", Entity: "Entity", Place: "Place", World: "World", Stack: "Stack", Menu: "Menu" };
-const COLORS = { When: "#c2622f", Do: "#b88a1b", Values: "#3e8272", "Remember": "#a24c63", Scene: "#2f8d7a", "Commands and keys": "#7a6a52", Messages: "#3b7ea3", Players: "#5a72b5", "Items and inventories": "#8a6a2c", Menus: "#7b5ea0", "Entities (players too)": "#a3503a", "Worlds and blocks": "#4f8a41", "Saved values and settings": "#a24c63", Text: "#5d7f33", "Server and utilities": "#6a7378", "Events and time": "#c2622f" };
+const COLORS = { Variables: "#6d5fb0", When: "#c2622f", Do: "#b88a1b", Values: "#3e8272", "Remember": "#a24c63", Scene: "#2f8d7a", "Commands and keys": "#7a6a52", Messages: "#3b7ea3", Players: "#5a72b5", "Items and inventories": "#8a6a2c", Menus: "#7b5ea0", "Entities (players too)": "#a3503a", "Worlds and blocks": "#4f8a41", "Saved values and settings": "#a24c63", Text: "#5d7f33", "Server and utilities": "#6a7378", "Events and time": "#c2622f" };
 // How a function reads as a block; the others show their name and parameters.
 const SAY = {
   tell: "tell %player %message", broadcast: "tell everyone %message", actionbar: "above the hotbar of %player show %message", title: "show %player the title %title and %subtitle for %seconds s", sidebar: "list for %player titled %title with %lines", bossbar: "bar for %player named %name text %text filled %filled %color", remove_bossbar: "remove the bar %name from %player", hud: "on the screen of %player put %text at %x %y named %name",
@@ -76,6 +77,10 @@ function define(B) {
   B.defineBlocksWithJsonArray([
     hat("m_event", "when %1", [drop("E", Object.entries(EVENTS).map(([k, e]) => [e[0], k]))]),
     { type: "m_function", message0: "function %1 gets %2", args0: [{ type: "field_input", name: "NAME", text: "my_function" }, drop("S", Object.entries(SIGNATURES).map(([k, s]) => [s[0], k]))], message1: "%1", args1: [doing], style: "s_Scene", tooltip: "Components in the scene can call this. Connect one to it with a wire, or drag it into the world." },
+    { type: "m_value", message0: "value %1 for %2", args0: [{ type: "field_input", name: "NAME", text: "my_value" }, drop("S", [["the player", "player"], ["everyone", "none"]])], message1: "%1", args1: [doing], message2: "is %1", args2: [value("V")], style: "s_Variables", tooltip: "Works something out. Write {its name} in any text or property of the scene, or drag it onto one." },
+    out("m_choose", "%1 if %2 otherwise %3", [value("A"), value("C", "Boolean"), value("B")], null, "Values"),
+    out("m_var", "variable %1", [{ type: "input_dummy", name: "X" }], null, "Variables", { extensions: ["m_shared"], tooltip: "A variable from the Variables page of the editor. In a text, write {its name}." }),
+    step("m_var_set", "set variable %1 to %2", [{ type: "input_dummy", name: "X" }, value("A")], "Variables", { extensions: ["m_shared"] }), step("m_var_add", "add %2 to variable %1", [{ type: "input_dummy", name: "X" }, value("A", "Number")], "Variables", { extensions: ["m_shared"] }),
     hat("m_command", "when a player types / %1 only operators %2", [{ type: "field_input", name: "U", text: "gift <who:player> <amount:int>" }, { type: "field_checkbox", name: "OP", checked: false }], "Parts in < > are what the player fills in: a name, a colon, and int, number, bool, word, text, player, item, block, or place. Read them with “part”."),
     hat("m_key", "when a player presses %1", [{ type: "field_input", name: "K", text: "r" }]), hat("m_every", "every %1 seconds", [{ type: "field_number", name: "N", value: 5, min: 0.05 }]), hat("m_used", "when a player right-clicks with %1", [{ type: "m_pick_item", name: "I", value: "stick" }]),
     { ...step("m_if", "if %1", [value("C", "Boolean")], "Do"), message1: "%1", args1: [doing] }, { ...step("m_if_else", "if %1", [value("C", "Boolean")], "Do"), message1: "%1", args1: [doing], message2: "otherwise", message3: "%1", args3: [{ type: "input_statement", name: "ELSE" }] },
@@ -94,6 +99,7 @@ function define(B) {
   const names = () => { const l = (workspace?.getBlocksByType("m_function") || []).map((b) => b.getFieldValue("NAME")); return l.length ? l.map((n) => [n, n]) : [["no function yet", ""]]; };
   const free = (options) => function () { const list = options(), now = this?.getValue?.(); if (now && !list.some((o) => o[1] === now)) list.push([now + " (gone)", now]); return list; };
   B.Extensions.register("m_functions", function () { this.getInput("X").appendField(new B.FieldDropdown(free(names)), "F"); });
+  B.Extensions.register("m_shared", function () { this.getInput("X").appendField(new B.FieldDropdown(free(() => { const l = (app.scene?.variables || []).filter((v) => this.type !== "m_var_add" || v.type === "number"); return l.length ? l.map((v) => [v.name, v.name]) : [["no variable yet", ""]]; })), "V"); });
   B.Extensions.register("m_components", function () { this.getInput("X").appendField(new B.FieldDropdown(free(() => { const l = (app.scene?.components || []).flatMap((c) => Object.entries(TYPES[c.type].in).map(([a, t]) => [`${c.name}: ${t}`, `${c.id}.${a}`])); return l.length ? l : [["no component to tell", ""]]; })), "C"); });
   B.Extensions.register("m_arg_type", function () { const fix = (a) => { this.setOutput(true, OUTPUT[ARGS[a][1]]); }; this.getField("A").setValidator((v) => { fix(v); return v; }); fix(this.getFieldValue("A")); });
 
@@ -121,13 +127,37 @@ function define(B) {
     category("When", [block("m_event"), block("m_function"), block("m_command"), block("m_key"), block("m_every"), block("m_used"), ...["player", "entity", "place", "block", "message", "amount", "cause", "stack", "x"].map((A) => block("m_arg", {}, { A })), block("m_command_arg")]),
     category("Do", [block("m_if"), block("m_if_else"), block("m_wait", { S: number(2) }), block("m_repeat", { N: number(3) }), block("m_each_player"), block("m_cancel"), ...rest("Events and time")]),
     category("Scene", [block("m_function"), block("m_signal"), block("m_call")]),
-    category("Values", [block("m_number"), block("m_bool"), block("m_math", { A: number(1), B: number(1) }), block("m_round"), block("m_compare", { A: number(1), B: number(1) }), block("m_logic"), block("m_not"), ...["flint_random_int", "flint_random_number", "flint_chance"].filter((t) => functions.found.has(t)).map(auto)]),
+    category("Variables", undefined, { custom: "M_VARIABLES" }),
+    category("Values", [block("m_number"), block("m_bool"), block("m_math", { A: number(1), B: number(1) }), block("m_round"), block("m_compare", { A: number(1), B: number(1) }), block("m_logic"), block("m_not"), block("m_choose", { A: words("yes"), B: words("no") }), ...["flint_random_int", "flint_random_number", "flint_chance"].filter((t) => functions.found.has(t)).map(auto)]),
     category("Remember", undefined, { custom: "M_REMEMBER" }), { kind: "sep" },
     category("Messages", rest("Messages")), category("Players", rest("Players")), { ...category("Creatures", rest("Entities (players too)")), colour: COLORS["Entities (players too)"] }, { ...category("World", rest("Worlds and blocks")), colour: COLORS["Worlds and blocks"] },
     { ...category("Items", [...["item", "block", "mob"].map((K) => block("m_pick", {}, { V: FIRST[K], K })), ...rest("Items and inventories")]), colour: COLORS["Items and inventories"] }, category("Menus", rest("Menus")), category("Text", [block("m_text"), block("m_join", { A: words("Hello "), B: words("you") }), ...rest("Text")]),
     { ...category("Game", [...rest("Commands and keys"), ...rest("Server and utilities", ["flint_random_int", "flint_random_number", "flint_chance"])]), colour: COLORS["Server and utilities"] },
   ] };
 }
+const variableBlocks = () => {
+  const all = app.scene?.variables || [], out = [{ kind: "button", text: "New variable…", callbackkey: "new_shared" }];
+  const start = { number: { type: "m_number", fields: { N: 0 } }, text: { type: "m_text", fields: { T: "" } }, yes: { type: "m_bool", fields: { B: "true" } } };
+  for (const v of all) { out.push({ kind: "block", type: "m_var", fields: { V: v.name } }, { kind: "block", type: "m_var_set", fields: { V: v.name }, inputs: { A: { shadow: start[v.type] } } }); if (v.type === "number") out.push({ kind: "block", type: "m_var_add", fields: { V: v.name }, inputs: { A: shadow("m_number", { N: 1 }) } }); }
+  return [...out, { kind: "label", text: "Worked out when it is needed" }, { kind: "block", type: "m_value", inputs: { V: shadow("m_number", { N: 1 }) } }];
+};
+// When a variable of the scene gets another name or kind, the scripts that use it are written again.
+on("variable-changed", async (old, now) => {
+  const using = Object.entries(app.project.scripts).filter(([, s]) => /"m_var/.test(JSON.stringify(s)) || JSON.stringify(s).includes(`{${old}}`));
+  if (!using.length) return;
+  try {
+    await prepare();
+    if (store.waiting()) await store.now();
+    for (const [name] of using) {
+      const text = JSON.stringify(app.project.scripts[name]).replaceAll(`"V":"${old}"`, `"V":"${now}"`).replaceAll(`{${old}}`, `{${now}}`), blocks = JSON.parse(text), ws = new Blockly.Workspace();
+      Blockly.serialization.workspaces.load(blocks, ws);
+      await api("script/save", { name, blocks: text, code: generate(ws, name, functions.found, app.scene.variables).code });
+      ws.dispose(); app.project.scripts[name] = blocks;
+    }
+    if (workspace) workspace.shown = null;
+    await emitListing(); saveScene();
+  } catch (e) { toast(e.message, "bad"); }
+});
 const remember = (ws) => {
   const out = [];
   for (const [type, n, label, start] of [["Number", "number", "number", { type: "m_number", fields: { N: 0 } }], ["String", "text", "text", { type: "m_text", fields: { T: "" } }], ["Boolean", "bool", "yes or no", { type: "m_bool", fields: { B: "true" } }]]) {
@@ -152,6 +182,7 @@ function theme(B) {
 
 const STARTERS = {
   hello: ["Greets the player", { blocks: { languageVersion: 0, blocks: [{ type: "m_function", x: 60, y: 50, fields: { NAME: "NAME", S: "full" }, inputs: { DO: { block: { type: "flint_title", inputs: { title: { shadow: { type: "m_text", fields: { T: "&6Hello!" } } }, subtitle: { shadow: { type: "m_text", fields: { T: "" } } }, seconds: { shadow: { type: "m_number", fields: { N: 3 } } } }, next: { block: { type: "flint_give", inputs: { count: { shadow: { type: "m_number", fields: { N: 1 } } }, item: { shadow: { type: "m_pick", fields: { V: "diamond", K: "item" } } } } } } } } } }] } }],
+  value: ["Works out a value", { blocks: { languageVersion: 0, blocks: [{ type: "m_value", x: 60, y: 50, fields: { NAME: "NAME", S: "player" }, inputs: { V: { block: { type: "m_join", inputs: { A: { shadow: { type: "m_text", fields: { T: "Hearts: " } } }, B: { block: { type: "flint_health" } } } } } } }] } }],
   empty: ["Nothing", {}],
 };
 export async function newScript() {
@@ -160,14 +191,14 @@ export async function newScript() {
   const v = await ask("New script", [{ key: "name", label: "Name", value: suggestion, check: (n) => !/^[a-z][a-z0-9_]*$/.test(n) ? "Use a-z, 0-9, and _, and start with a letter" : taken.has(n) ? "There is a script with this name" : "" }, { key: "from", label: "Starts with", value: "hello", options: Object.entries(STARTERS).map(([k, s]) => [k, s[0]]) }], "Make it");
   if (!v) return;
   app.project.scripts[v.name] = JSON.parse(JSON.stringify(STARTERS[v.from][1]).replace('"NAME":"NAME"', `"NAME":"${v.name === "hello" ? "say_hello" : v.name + "_hello"}"`));
-  openScript(v.name);
+  await openScript(v.name);
   await store.now();
   emit("script-made", v.name);
 }
 
 const store = debounce(async () => {
   if (!open || !workspace) return;
-  const name = open, blocks = Blockly.serialization.workspaces.save(workspace), made = generate(workspace, name, functions.found);
+  const name = open, blocks = Blockly.serialization.workspaces.save(workspace), made = generate(workspace, name, functions.found, app.scene.variables);
   app.project.scripts[name] = blocks;
   try {
     await api("script/save", { name, blocks: JSON.stringify(blocks), code: made.code });
@@ -179,7 +210,7 @@ on("before-run", () => store.waiting() && store.now());
 
 function show() {
   if (!workspace || !open) return;
-  const { code: text, problems } = generate(workspace, open, functions.found);
+  const { code: text, problems } = generate(workspace, open, functions.found, app.scene.variables);
   code.set(text);
   const by = new Map();
   for (const p of problems) by.set(p.id, [...(by.get(p.id) || []), p.text]);
@@ -215,15 +246,17 @@ async function removeScript(name) {
 export function openScript(name) {
   if (store.waiting() && open) store.now();
   open = name;
-  draw();
+  return draw();
 }
+const prepare = async () => { if (!functions) { functions = readApi((await api("api")).text); define(Blockly); } };
 export async function draw() {
-  if (!functions) { functions = readApi((await api("api")).text); define(Blockly); }
+  if (!functions) await prepare();
   if (!$("#script-list")) {
     code = codeEditor("", { readOnly: true });
     view.replaceChildren(h("div.split", h("div.list", { id: "script-list" }), h("div", { id: "workbench" }, h("div", { id: "blockly" }, h("div", { id: "blocks" })), h("div", { id: "code" }, h("header", "Flywheel", h("small", "what the blocks say")), code.host, h("div.warning", { id: "script-problems", style: { padding: "0 13px 12px" } })))));
     workspace = Blockly.inject("blocks", { toolbox, renderer: "zelos", media: "vendor/blockly-media/", theme: theme(Blockly), sounds: false, trashcan: false, grid: { spacing: 32, length: 2, colour: "#8887", snap: true }, zoom: { wheel: true, controls: false, startScale: 0.85, minScale: 0.35, maxScale: 2 }, move: { wheel: false, drag: true, scrollbars: true } });
-    workspace.registerToolboxCategoryCallback("M_REMEMBER", remember);
+    workspace.registerToolboxCategoryCallback("M_REMEMBER", remember); workspace.registerToolboxCategoryCallback("M_VARIABLES", variableBlocks);
+    workspace.registerButtonCallback("new_shared", async () => { if (await editVariable()) workspace.refreshToolboxSelection(); });
     for (const t of ["Number", "String", "Boolean"]) workspace.registerButtonCallback("new_" + t, async () => { const v = await ask("Remember something", [{ key: "name", label: "Name", value: "", check: (n) => n.trim() ? "" : "Give it a name" }], "Make it"); if (v) { workspace.getVariableMap().createVariable(v.name.trim(), t); workspace.refreshToolboxSelection(); } });
     workspace.addChangeListener((e) => {
       if (loading || e.isUiEvent) { if (loading) return; if (e.type === Blockly.Events.BLOCK_DRAG) blip(e.isStart ? "lift" : "drop", e.isStart ? 1.2 : 1); else if (e.type === Blockly.Events.TOOLBOX_ITEM_SELECT) blip(e.newItem ? "page" : "close"); else if (e.type === Blockly.Events.SELECTED && e.newElementId) blip("select"); return; }
@@ -232,8 +265,7 @@ export async function draw() {
       show(); store();
     });
     // Names of functions and parts of the workspace must stay names.
-    const field = Blockly.Blocks.m_function.init;
-    Blockly.Blocks.m_function.init = function () { field.call(this); this.getField("NAME").setValidator((v) => v.toLowerCase().trim().replace(/[^a-z0-9_]+/g, "_").replace(/^[^a-z]+/, "") || null); };
+    for (const type of ["m_function", "m_value"]) { const field = Blockly.Blocks[type].init; Blockly.Blocks[type].init = function () { field.call(this); this.getField("NAME").setValidator((v) => v.toLowerCase().trim().replace(/[^a-z0-9_]+/g, "_").replace(/^[^a-z]+/, "") || null); }; }
   }
   if (!open || !app.project.scripts[open]) open = Object.keys(app.project.scripts).sort()[0] || null;
   drawList();

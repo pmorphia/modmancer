@@ -85,3 +85,38 @@ function test_a_function_that_is_gone()
     testing.assert(made.problems.length == 1)
     testing.assert_equal(made.problems[0].part, "c1")
 end
+
+const string SCRIPT = "import flint\ndouble v_best = 0.0\nprivate int hidden_ = 3\nstring greeting = \"hi\"\nfunction hearts(flint.Player player) returns double\n    flint.save_number(\"coins_\" + flint.uuid(player), 1.0)\n    return 1.0\nend\nfunction busy(flint.Entity e) returns string\n    return \"\"\nend\nfunction tell() returns void\nend\n"
+
+function test_values_of_scripts()
+    make({"jar.cw": JAR, "demo.fw": "", "scripts/s.fw": SCRIPT, "scripts/t.fw": "double v_best = 2.0\n"})
+    string all = ""
+    for v in project.values(root) do
+        all += "{v.name}:{v.type}:{v.source} "
+    end
+    testing.assert_equal(all, "best:number:variable greeting:text:variable coins:number:saved t.best:number:variable hearts:number:function busy:text:function ")
+end
+
+function scene_with(string props, string more = "") returns json.value
+    return json.parse("{{\"origin\":{{\"mode\":\"ground\",\"x\":0,\"y\":0,\"z\":0}},\"components\":[{{\"id\":\"c1\",\"type\":\"text\",\"name\":\"Sign\",\"pos\":[0,0,0],\"yaw\":0,\"props\":" + props + "}}]," +
+        "\"links\":[],\"palette\":[\"minecraft:stone\"],\"blocks\":[0,0,0,0,1,0,0,0]" + more + "}}")
+end
+
+function test_names_in_braces()
+    make({"jar.cw": JAR, "demo.fw": "", "scripts/s.fw": SCRIPT})
+    var made = scene.generate(root, scene_with("{{\"text\":\"{{hearts}} {{best}} {{coins}} {{player}} {{mine}}\",\"size\":\"{{lost}}\"}}", ",\"variables\":[{{\"name\":\"mine\",\"type\":\"number\",\"start\":0,\"each\":false,\"keep\":true}}]"))
+    testing.assert_equal(made.problems.length, 1)
+    testing.assert(made.problems[0].message.contains("no variable called lost"))
+    string code = made.code
+    testing.assert(code.contains("return stage.tidy(double(script_1.hearts(player)))"))
+    testing.assert(code.contains("return stage.tidy(double(script_1.v_best))"))
+    testing.assert(code.contains("flint.load_number(\"coins_\" + flint.uuid(player))"))
+end
+
+function test_marked_blocks_become_parts()
+    make({"jar.cw": JAR, "demo.fw": ""})
+    var made = scene.generate(root, scene_with("{{\"text\":\"a\"}}", ",\"marks\":{{\"1,0,0\":{{\"protect\":true}},\"9,9,9\":{{\"lock\":true}}}}"))
+    string code = made.code
+    testing.assert(code.contains("@1,0,0"))
+    testing.assert(not code.contains("\\\"id\\\":\\\"@9,9,9"))
+end

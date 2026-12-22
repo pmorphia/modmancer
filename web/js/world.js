@@ -5,7 +5,7 @@ import { app, $, on, Spring, clamp, lerp, calm, typing, emit } from "./util.js";
 import * as mc from "./mc.js";
 import { THEMES, current } from "./theme.js";
 import { wind } from "./sounds.js";
-import { setPixel } from "./outline.js";
+import { setPixel, setThick } from "./outline.js";
 
 export const canvas = $("#world");
 export const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
@@ -102,6 +102,7 @@ function mesh(key) {
         part.uv.push(q.uvs[v * 2], q.uvs[v * 2 + 1]);
         part.layer.push(q.layer);
         part.cell.push(x, y, z);
+        part.rim.push(...mc.rimOf(q, v));
         // Corners between other blocks are darker.
         let light = 1;
         if (q.cull >= 0 && !b.glow) {
@@ -123,7 +124,7 @@ function mesh(key) {
   parts.forEach((p, i) => {
     if (!p.index.length) return;
     const g = new THREE.BufferGeometry();
-    for (const [name, size] of [["position", 3], ["normal", 3], ["uv", 2], ["layer", 1], ["cell", 3], ["color", 3]]) g.setAttribute(name, new THREE.Float32BufferAttribute(p[name], size));
+    for (const [name, size] of [["position", 3], ["normal", 3], ["uv", 2], ["layer", 1], ["cell", 3], ["color", 3], ["rim", 4]]) g.setAttribute(name, new THREE.Float32BufferAttribute(p[name], size));
     g.setIndex(p.index);
     const m = new THREE.Mesh(g, i ? mc.clear : mc.solid);
     m.customDepthMaterial = mc.depth;
@@ -135,7 +136,7 @@ function mesh(key) {
   });
   shade();
 }
-const newPart = () => ({ position: [], normal: [], uv: [], layer: [], cell: [], color: [], index: [] });
+const newPart = () => ({ position: [], normal: [], uv: [], layer: [], cell: [], color: [], rim: [], index: [] });
 
 // Which block a ray meets first, as the game steps through cells. The ground counts too.
 export function castBlocks(ray, reach = 160, skip = null) {
@@ -173,6 +174,7 @@ function buildGround() {
   g.setAttribute("layer", new THREE.Float32BufferAttribute(Array(4).fill(top.layer), 1));
   g.setAttribute("cell", new THREE.Float32BufferAttribute(Array(4).fill([5e4, 0, 5e4]).flat(), 3));
   g.setAttribute("color", new THREE.Float32BufferAttribute(Array(4).fill(top.tint).flat(), 3));
+  g.setAttribute("rim", new THREE.Float32BufferAttribute([0, 0, -1, 0, 900, 0, -1, 0, 0, 900, -1, 0, 900, 900, -1, 0], 4));      // a line at every whole block
   plain = new THREE.Mesh(g, mc.solid);
   plain.frustumCulled = false; plain.visible = false; plain.receiveShadow = true;
   scene.add(ground, plain);
@@ -254,12 +256,23 @@ function paintSky(k) {
   const up = d.y > 0 ? 1 : -1;
   sunWay.copy(d).multiplyScalar(up);
   if (sunWay.y < 0.3) { sunWay.y = 0.3; sunWay.normalize(); }
-  sun.color.copy(look.sun); sun.intensity = look.power * clamp(Math.abs(d.y) * 5, 0, 1);
-  fill.color.copy(look.fill); fill.groundColor.copy(look.fill).multiplyScalar(0.45); fill.intensity = look.ambient;
+  const light = app.settings.light || 1;
+  mc.edges.split.value = lerp(0.045, 0.3, look.night);
+  sun.color.copy(look.sun); sun.intensity = light * look.power * clamp(Math.abs(d.y) * 5, 0, 1);
+  fill.color.copy(look.fill); fill.groundColor.copy(look.fill).multiplyScalar(0.45); fill.intensity = light * look.ambient;
   scene.fog.color.copy(look.fog);
   clouds.material.opacity = 0.72 * look.cloud; clouds.visible = look.cloud > 0.02;
 }
 const sunWay = new THREE.Vector3(0, 1, 0);
+on("look", () => {
+  const s = app.settings;
+  mc.edges.power.value = s.edges ?? 0.35; mc.edges.width.value = s.contrast ? 1.6 : 1;
+  setThick(s.thick || 1);
+  const clear = s.haze === false;
+  scene.fog.near = clear ? 280 : 60; scene.fog.far = clear ? 440 : 190;
+  if (turned === 1 && ground) paintSky(1);
+  stir();
+});
 on("theme", () => { from = { ...look, top: look.top.clone(), low: look.low.clone(), sun: look.sun.clone(), fill: look.fill.clone(), fog: look.fog.clone() }; turned = 0; });
 on("ripple", () => { if (!calm()) { mc.wave.center.value.copy(camera.position); mc.wave.ripple.value = -8; } });
 
@@ -379,7 +392,7 @@ function moveCamera(dt) {
   }
   camera.position.y = clamp(camera.position.y, 0.2, 260);
   wind(clamp((speed.length() - 2) / 26, 0, 1));
-  wide.target = 70 + clamp(speed.length() * 0.35, 0, 12);
+  wide.target = (app.settings.view || 70) + (calm() ? 0 : clamp(speed.length() * 0.35, 0, 12));
   const f = wide.step(dt);
   if (Math.abs(camera.fov - f) > 0.01) { camera.fov = f; camera.updateProjectionMatrix(); }
 }

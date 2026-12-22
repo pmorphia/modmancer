@@ -19,7 +19,7 @@ import .lib.mc
 import .lib.project
 import .lib.scene
 
-const string VERSION = "alpha-2"
+const string VERSION = "alpha-3"
 const int DEFAULT_PORT = 4757
 const string MINECRAFT = "26.4.1"
 
@@ -274,6 +274,13 @@ private function adopt() returns void
         write_file("modmancer/project.json", json.encode({"main": main}, 2) + "\n")
         project.change(host.root, "Flint", "main", project.SCENE)
     end
+    adopt_stage()
+end
+
+private function adopt_stage() returns void
+    if project.setting(host.root, "Flint", "main") != project.SCENE do
+        return
+    end
     var stage = fs.read(fs.join(host.home, "template/modmancer/stage.fw"))
     if host.flint != "" and not fs.read(fs.join(host.flint, "flint.fw")).contains("function stop_spawns(") do
         stage = stage.replace("flint.stop_spawns(\"slime\")", "quiet = true")      # an older Flint
@@ -317,7 +324,7 @@ end
 
 private function listing() returns string
     return "\"files\":" + json.encode(project.files(host.root)) + ",\"functions\":" + json.encode(project.functions(host.root)) +
-        ",\"ownItems\":" + json.encode(project.declared(host.root, "item|food_item|tool")) +
+        ",\"values\":" + json.encode(project.values(host.root)) + ",\"ownItems\":" + json.encode(project.declared(host.root, "item|food_item|tool")) +
         ",\"ownBlocks\":" + json.encode(project.declared(host.root, "block"))
 end
 
@@ -372,6 +379,91 @@ end
 
 private const string CLEAN = "for f in /dev/fd/*; do n=${{f##*/}}; [ \"$n\" -gt 2 ] && eval \"exec $n>&-\"; done 2>/dev/null; exec \"$@\""
 
+# One game can wait without a window, so that Play only has to show it (the lightning switch).
+private int warm = 0                 # its job, or 0
+private string warm_stamp = ""
+private string warm_file = ""
+private var warm_guard = thread.mutex()
+private double warm_seen = 0.0       # when the editor last asked about it
+private bool warm_watched = false
+
+private function cool() returns void
+    if warm != 0 do
+        stop(warm)
+        warm = 0
+    end
+end
+
+# A game that nobody asks about any more ends: its browser tab was closed.
+private function watch_warm() returns void
+    while true do
+        time.sleep(20.0)
+        warm_guard.lock()
+        try
+            if warm != 0 and time.now() - warm_seen > 200.0 do
+                cool()
+            end
+        finally
+            warm_guard.unlock()
+        end
+    end
+end
+
+private function keep_warm() returns web.response
+    if host.flint == "" or not fs.read(fs.join(host.flint, "command.fw")).contains("c.option(\"hidden\"") do
+        return failure("Loading in the background needs a newer Flint: `pulley pull polymorphia.flint`")
+    end
+    warm_guard.lock()
+    try
+        warm_seen = time.now()
+        if not warm_watched do
+            warm_watched = true
+            spawn watch_warm()
+        end
+        var stamp = project.stamp(host.root)
+        if warm != 0 and stamp == warm_stamp and os.alive(jobs[warm].pid) do
+            return reply("{{\"id\":{warm}}}")
+        end
+        cool()
+        adopt_stage()
+        warm_stamp = stamp
+        warm_file = fs.join(host.scratch, "window")
+        fs.write(warm_file, string(os.pid()))
+        warm = launch("client", ["--hidden", warm_file])
+        return reply("{{\"id\":{warm}}}")
+    finally
+        warm_guard.unlock()
+    end
+end
+
+private function warm_state(int id) returns web.response
+    if id != warm or not (id in jobs) do
+        return reply("{{\"alive\":false,\"ready\":false,\"replaced\":true}}")
+    end
+    warm_seen = time.now()
+    bool alive = os.alive(jobs[id].pid)
+    var log = fs.join(host.root, ".flint/client.log")
+    bool ready = alive and fs.exists(log) and fs.read(log).contains("[flint] ready, and hidden") and fs.read(jobs[id].log).contains("starting the client")
+    return reply("{{\"alive\":{alive},\"ready\":{ready},\"text\":" + json.encode("" if alive else tail(jobs[id].log)) + "}}")
+end
+
+# Shows the waiting game, if it has the mod as it is now.
+private function show_warm() returns web.response
+    warm_guard.lock()
+    try
+        int id = warm
+        if id == 0 or not os.alive(jobs[id].pid) or project.stamp(host.root) != warm_stamp do
+            cool()
+            return reply("{{\"id\":0}}")
+        end
+        warm = 0
+        fs.write(warm_file, "show")
+        return reply("{{\"id\":{id}}}")
+    finally
+        warm_guard.unlock()
+    end
+end
+
 private function start(string mode) returns web.response
     if not (mode in ["client", "test", "check", "build", "server"]) do
         return failure("unknown way to run: {mode}")
@@ -385,11 +477,19 @@ private function start(string mode) returns web.response
     if mode == "test" and fs.exists(tests) and not regex.contains("import\\s+\\.modmancer_scene", fs.read(tests)) do
         return failure("tests.fw does not start the scene; add the line `import .modmancer_scene` to it")
     end
+    warm_guard.lock()
+    cool()                                       # both would write to build/
+    warm_guard.unlock()
+    return reply("{{\"id\":{launch(mode, [])}}}")
+end
+
+private function launch(string mode, string[] options) returns int
     guard.lock()
     next_job += 1
     int id = next_job
     guard.unlock()
     string[] command = [host.compiler, fs.join(host.flint, "command.fw"), "--", mode]
+    command.extend(options)
     # The game must not inherit the host's sockets: a connection that both hold does not close when
     # the host closes it, and the window then waits forever for answers on it.
     if fs.exists("/bin/bash") do
@@ -410,7 +510,7 @@ private function start(string mode) returns web.response
     guard.lock()
     jobs[id] = job
     guard.unlock()
-    return reply("{{\"id\":{id}}}")
+    return id
 end
 
 private function poll(int id, int offset) returns web.response
@@ -438,12 +538,25 @@ private function tail(string path) returns string
     return text.slice(text.length - 6000) if text.length > 6000 else text
 end
 
+private function group_lives(int pid) returns bool
+    return __os__ != "windows" and os.run(["kill", "-0", "--", "-{pid}"]).status == 0
+end
+
 private function stop(int id) returns void
     if id in jobs and os.alive(jobs[id].pid) do
-        os.kill(jobs[id].pid)
-        time.sleep(0.4)
-        if os.alive(jobs[id].pid) do
-            os.kill(jobs[id].pid, 9)
+        int pid = jobs[id].pid
+        os.kill(pid)
+        # The game saves its world and leaves the group a little after Flint does.
+        for i in 0..<50 do
+            time.sleep(0.1)
+            if not os.alive(pid) and not group_lives(pid) do
+                return
+            end
+        end
+        if os.alive(pid) do
+            os.kill(pid, 9)
+        else if __os__ != "windows" do
+            os.run(["kill", "-9", "--", "-{pid}"])
         end
     end
 end
@@ -478,6 +591,9 @@ private function handle(string method, json.value body) returns web.response
         case "settings" do
             save_settings({text_of(body, "key"): body["value"]})
         case "project/open" do
+            warm_guard.lock()
+            cool()
+            warm_guard.unlock()
             open_project(path)
             return reply(info())
         case "project/new" do
@@ -525,6 +641,16 @@ private function handle(string method, json.value body) returns web.response
             return reply("{{\"text\":" + json.encode(fs.read(own if host.flint != "" and fs.exists(own) else fs.join(host.home, "lib/api.md"))) + "}}")
         case "run/start" do
             return start(text_of(body, "mode"))
+        case "run/warm" do
+            return keep_warm()
+        case "run/cool" do
+            warm_guard.lock()
+            cool()
+            warm_guard.unlock()
+        case "run/state" do
+            return warm_state(int_of(body, "id"))
+        case "run/show" do
+            return show_warm()
         case "run/poll" do
             return poll(int_of(body, "id"), int_of(body, "offset"))
         case "run/stop" do

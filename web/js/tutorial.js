@@ -14,7 +14,7 @@ const STEPS = [
   { title: "Make it yours", say: () => ["This panel holds everything about the sign. Change its text, then press ", key("Tab"), "."], target: "#inspector textarea", before: () => sign && E.find(sign) && E.select([sign]), on: "scene", done: () => sign && E.find(sign)?.props.text !== "&lWelcome!" },
   { title: "Feel who comes", say: () => ["Drag a ", h("b", "Trigger zone"), " to the ground near the sign. It notices players who walk in."], target: "[data-type=zone]", before: () => openPage("components"), on: "placed", done: (c) => c.type === "zone" && (zone = c.id) },
   { title: "Something to say", say: () => ["Now place a ", h("b", "Message"), " anywhere. It shows words on the player's screen."], target: "[data-type=message]", on: "placed", done: (c) => c.type === "message" },
-  { title: "Connect them", say: () => ["Take the wire (", key("C"), ") and drag from the zone to the message. Then choose ", h("b", "A player enters → Show"), "."], target: "[data-tool=wire]", on: "linked", done: () => true },
+  { title: "Connect them", say: () => ["Take the wire (", key("C"), ") and drag from the zone to the message. In the window, drag from ", h("b", "A player enters"), " over to ", h("b", "Show"), "."], target: "[data-tool=wire]", on: "linked", done: () => true },
   { title: "Now, blocks", say: () => ["Every block of the game is on this page, yours too."], target: "[data-page=blocks]", on: "page", done: (p) => p === "blocks" },
   { title: "Raise a wall", say: () => ["Take the box (", key("B"), "). Drag a floor, let go, move up, and click. ", key("Ctrl"), " ", key("Z"), " takes anything back."], target: "[data-tool=box]", before: () => E.hold("block:stone_bricks"), on: "boxed", done: () => true },
   { title: "Change the hour", say: () => ["The sun up here is the theme. Pick another time of day."], target: "#sky-dial", on: "theme", done: () => true },
@@ -50,7 +50,8 @@ export function startTutorial() {
   })(last);
 }
 function aim() {
-  const s = STEPS[step], e = s?.target && $(s.target), r = e?.getBoundingClientRect(), big = s?.target === "#world";
+  const s = STEPS[step], e = s?.target && ($(".wires .hint") || $(s.target)),      // the wires window covers the rest
+     r = e?.getBoundingClientRect(), big = s?.target === "#world";
   const wide = 286, tall = say.offsetHeight;
   halo.hidden = !r?.width || big;
   let left;

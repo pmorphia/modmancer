@@ -23,7 +23,8 @@ export const commandArgs = (usage) => [...usage.matchAll(/[<[](\w+):(\w+)[>\]]/g
 const typeName = (t) => /^[A-Z]/.test(t) ? "flint." + t : t;
 const identifier = (name) => "v_" + name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
 
-export function generate(workspace, script, api) {
+// globals: the variables made on the Variables page.
+export function generate(workspace, script, api, globals = []) {
   const problems = [], functions = [], starts = [], used = new Set(), names = new Map();
   let count = 0, tidy = false;
   const problem = (block, text) => problems.push({ id: block.id, text });
@@ -52,6 +53,32 @@ export function generate(workspace, script, api) {
     if (want === "World" && v.t === "Place") return `flint.place_world(${v.c})`;
     problem(block, `${v.t.toLowerCase()} does not fit here: this needs ${want.toLowerCase()}`);
     return v.c;
+  }
+  // A variable of the Variables page, read or written.
+  const STORE = { number: ["number", "double"], text: ["text", "string"], yes: ["bool", "bool"] };
+  function shared(block, name, ctx) {
+    const v = globals.find((g) => g.name === name);
+    if (!v) { problem(block, name ? `There is no variable called ${name} any more` : "Make a variable first, on the Variables page of the editor"); return null; }
+    if (v.each && !ctx.args.player) { problem(block, `${name} belongs to each player, and no player is known here; put this inside “for every player”`); return null; }
+    const [store, t] = STORE[v.type], key = v.each ? `${literal(`mm_var_${name}_`)} + flint.uuid(${ctx.args.player.c})` : literal(`mm_var_${name}`);
+    return { t, read: `flint.load_${store}(${key})`, write: (c) => `flint.save_${store}(${key}, ${c})` };
+  }
+  // A text with {names} in it, for the names that are known in this place.
+  function say(block, text, ctx) {
+    const pieces = text.split(/\{([A-Za-z_]\w*)\}/), out = [];
+    let plain_ = pieces[0];
+    for (let i = 1; i < pieces.length; i += 2) {
+      const n = pieces[i], mine = [...names.values()].find((v) => v.name === identifier(n)), global = globals.find((g) => g.name === n);
+      const own = tops.find((t) => t.type === "m_value" && t.getFieldValue("NAME") === n && (t.getFieldValue("S") !== "player" || ctx.args.player));
+      const v = ctx.args[n] || (global && (!global.each || ctx.args.player) ? (({ read: c, t }) => ({ c, t }))(shared(block, n, ctx)) : mine ? { c: mine.name, t: mine.type } : own ? { c: `${n}(${own.getFieldValue("S") === "player" ? ctx.args.player.c : ""})`, t: "any" } : n === "players" ? { c: "flint.player_count()", t: "int" } : null);
+      if (!v) { plain_ += `{${n}}` + pieces[i + 1]; continue; }
+      if (plain_) out.push(literal(plain_));
+      out.push(v.t === "string" ? v.c : v.t === "any" ? `string(${v.c})` : fit(v, "string", block));
+      plain_ = pieces[i + 1];
+    }
+    if (plain_ || !out.length) out.push(literal(plain_));
+    if (out.length === 1) return out[0];
+    return `(${out.join(" + ")})`;
   }
   // The value in an input, or what is meant when it is empty.
   function value(block, input, want, ctx) {
@@ -85,7 +112,7 @@ export function generate(workspace, script, api) {
     const F = (n) => b.getFieldValue(n), V = (n, t) => value(b, n, t, ctx);
     switch (b.type) {
       case "m_number": { const n = Number(F("N")); return Number.isInteger(n) ? { c: String(n), t: "int" } : { c: String(n), t: "double" }; }
-      case "m_text": return { c: literal(F("T").replace(/\\n/g, "\n")), t: "string" };
+      case "m_text": return { c: say(b, F("T").replace(/\\n/g, "\n"), ctx), t: "string" };
       case "m_pick": return { c: literal(F("V")), t: "string" };
       case "m_bool": return { c: F("B"), t: "bool" };
       case "m_arg": {
@@ -113,6 +140,11 @@ export function generate(workspace, script, api) {
       case "m_not": return { c: `(not (${V("A", "bool")}))`, t: "bool" };
       case "m_join": return { c: `(${V("A", "string")} + ${V("B", "string")})`, t: "string" };
       case "m_get_number": case "m_get_text": case "m_get_bool": { const v = variable(F("V")); return { c: v.name, t: v.type }; }
+      case "m_var": { const v = shared(b, F("V"), ctx); return v ? { c: v.read, t: v.t } : { c: "0", t: "int" }; }
+      case "m_choose": {
+        const [x, y] = ["A", "B"].map((n) => b.getInputTargetBlock(n)).map((i) => i ? expr(i, ctx) : { c: '""', t: "string" }), number = (v) => v.t === "int" || v.t === "double", t = x.t === y.t ? x.t : number(x) && number(y) ? "double" : "string";
+        return { c: `(${fit(x, t, b)} if ${V("C", "bool")} else ${fit(y, t, b)})`, t };
+      }
       case "m_saved": return { c: `flint.load_number(${savedName(b, ctx)})`, t: "double" };
     }
     const f = api.get(b.type);
@@ -151,6 +183,8 @@ export function generate(workspace, script, api) {
         }
         case "m_cancel": if (!ctx.cancel) problem(b, `${ctx.what} cannot be stopped`); else out.push(`${pad}return false`); break;
         case "m_set_number": case "m_set_text": case "m_set_bool": { const v = variable(F("V")); out.push(`${pad}${v.name} = ${V("A", v.type)}`); break; }
+        case "m_var_set": { const v = shared(b, F("V"), ctx); if (v) out.push(pad + v.write(V("A", v.t))); break; }
+        case "m_var_add": { const v = shared(b, F("V"), ctx); if (!v) break; if (v.t !== "double") { problem(b, "Only numbers can be added to"); break; } out.push(pad + v.write(`${v.read} + ${V("A", "double")}`)); break; }
         case "m_change": out.push(`${pad}${variable(F("V")).name} += ${V("A", "double")}`); break;
         case "m_save": out.push(`${pad}flint.save_number(${savedName(b, ctx)}, ${V("A", "double")})`); break;
         case "m_add": { const n = savedName(b, ctx); out.push(`${pad}flint.save_number(${n}, flint.load_number(${n}) + ${V("A", "double")})`); break; }
@@ -169,17 +203,26 @@ export function generate(workspace, script, api) {
     functions.push([`function ${name}(${list.map(([n, t]) => `${typeName(t)} ${n}`).join(", ")}) returns ${cancel ? "bool" : "void"}`, ...lines, ...(cancel ? ["    return true"] : []), "end"]);
   };
   const unique = (base) => { let n = base, i = 2; while (used.has(n)) n = `${base}_${i++}`; used.add(n); return n; };
+  for (const v of workspace.getVariableMap().getAllVariables()) variable(v.getId());
   for (const b of tops) {
     const F = (n) => b.getFieldValue(n);
     if (b.type === "m_event") { const e = F("E"), n = unique(`${script}_${e}`); starts.push(`flint.on("${e}", "${n}")`); root(b, n, EVENTS[e][1], EVENTS[e][2], `“${EVENTS[e][0]}”`); }
     else if (b.type === "m_function") { const n = F("NAME"); if (used.has(n)) problem(b, `Two functions are called ${n}`); used.add(n); root(b, n, SIGNATURES[F("S")][1], false, `“${n}”`); }
+    else if (b.type === "m_value") {
+      const n = F("NAME"), args = F("S") === "player" ? { player: { c: "player", t: "Player" } } : {}, ctx = { args, what: `“${n}”` };
+      if (used.has(n)) problem(b, `Two functions are called ${n}`); used.add(n);
+      const lines = body(b.getInputTargetBlock("DO"), ctx, 1), inner = b.getInputTargetBlock("V");
+      let v = inner ? expr(inner, ctx) : { c: "0", t: "int" };
+      if (!inner) problem(b, "Something is missing: what is the value?");
+      if (/^[A-Z]/.test(v.t)) v = { c: fit(v, "string", b), t: "string" };
+      functions.push([`function ${n}(${F("S") === "player" ? P : ""}) returns ${v.t}`, ...lines, `    return ${v.c}`, "end"]);
+    }
     else if (b.type === "m_command") { const n = unique(`${script}_command`); starts.push(`flint.command(${literal(F("U"))}, "${n}"${F("OP") === "TRUE" ? ", op=true" : ""})`); if (!/^[a-z]\w*/.test(F("U"))) problem(b, "A command starts with a word, such as heal"); root(b, n, [["player", "Player"], ...commandArgs(F("U")).filter(([a]) => a !== "player")], false, "this command"); }
     else if (b.type === "m_key") { const n = unique(`${script}_key`); starts.push(`flint.key("${n}", ${literal(F("K"))}, "${n}")`); root(b, n, [["player", "Player"]], false, "a key"); }
     else if (b.type === "m_every") { const n = unique(`${script}_every`); starts.push(`flint.every(${Math.max(0.05, Number(F("N")))}, "${n}")`); root(b, n, [], false, "a timer"); }
     else if (b.type === "m_used") { const n = unique(`${script}_used`); starts.push(`flint.when_used(${literal(F("I"))}, "${n}")`); root(b, n, [["player", "Player"], ["stack", "Stack"]], false, "using an item"); }
   }
   const zero = { double: "0.0", string: '""', bool: "false" };
-  for (const v of workspace.getVariableMap().getAllVariables()) variable(v.getId());
   const code = ["# Written by Modmancer from the blocks of this script; changes made here are lost.", "import flint", "",
     ...[...names.values()].map((v) => `${v.type} ${v.name} = ${zero[v.type]}`), ...(names.size ? [""] : []), ...starts, ...(starts.length ? [""] : []),
     ...functions.flatMap((f) => [...f, ""]), ...(tidy ? ["private function tidy(double n) returns string", "    return string(int(n)) if n == double(int(n)) else string(n)", "end", ""] : [])].join("\n");

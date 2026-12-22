@@ -31,7 +31,7 @@ export const TYPES = {
   text: { label: "Text", group: "Words", icon: "oak_sign", about: "Floating text. &a makes it green, &l bold.",
     props: [text("text", "Text", "&lWelcome!", { long: true }), n("size", "Size", 2, { min: 0.2, step: 0.2 }), flag("turns", "Turns to the player", true), flag("background", "Dark background", false), flag("shadow", "Shadow", true), flag("onload", "Shown from the start", true)], out: {}, in: { show: "Show", hide: "Hide" } },
   message: { label: "Message", group: "Words", icon: "writable_book", about: "Tells the player something on their screen.",
-    props: [pick("style", "Where", "title", [["title", "Large title"], ["actionbar", "Above the hotbar"], ["chat", "Chat"]]), text("text", "Text", "&6Hello %player%", { hint: "%player% is the player's name" }), text("subtitle", "Second line", ""), seconds("seconds", "For … s", 3)], out: {}, in: { show: "Show" } },
+    props: [pick("style", "Where", "title", [["title", "Large title"], ["actionbar", "Above the hotbar"], ["chat", "Chat"]]), text("text", "Text", "&6Hello {player}", { hint: "{player} is the player's name; type { for more" }), text("subtitle", "Second line", ""), seconds("seconds", "For … s", 3)], out: {}, in: { show: "Show" } },
   bossbar: { label: "Boss bar", group: "Words", icon: "dragon_breath", about: "A bar at the top of the screen.",
     props: [text("text", "Text", "The Guardian"), n("filled", "Filled %", 100, { min: 0, max: 100, step: 5 }), pick("color", "Color", "purple", ["purple", "pink", "blue", "red", "green", "yellow", "white"])], out: {}, in: { show: "Show", hide: "Hide" } },
 
@@ -65,9 +65,28 @@ export const TYPES = {
   door: { label: "Moving wall", group: "World", icon: "iron_door", about: "Fills a space with blocks and takes them away.", props: [...cells, id("closed", "Closed", "block", "iron_bars"), id("open", "Open", "block", "air")], out: { opened: "it opens", closed: "it closes" }, in: { open: "Open", close: "Close", toggle: "Open or close" } },
   blast: { label: "Blast", group: "World", icon: "tnt", about: "An explosion or a bolt of lightning.", props: [pick("kind", "Kind", "explosion", [["explosion", "Explosion"], ["lightning", "Lightning"]]), n("power", "Power", 3, { min: 0 }), flag("breaks", "Breaks blocks", false)], out: {}, in: { boom: "Set off" } },
   sky: { label: "Time and weather", group: "World", icon: "sunflower", about: "Changes the sky.", props: [pick("time", "Time", "noon", ["keep", "day", "noon", "night", "midnight"]), pick("weather", "Weather", "clear", ["keep", "clear", "rain", "thunder"]), flag("onload", "When the world loads", true)], out: {}, in: { apply: "Change" } },
-  command: { label: "Command", group: "World", icon: "repeating_command_block", about: "Runs any command of the game.", props: [text("command", "Command", "say hello", { hint: "%target% is the player; %x% %y% %z% is where the signal came from" })], out: {}, in: { run: "Run" } },
+  command: { label: "Command", group: "World", icon: "repeating_command_block", about: "Runs any command of the game.", props: [text("command", "Command", "say hello", { hint: "{target} is the player; {x} {y} {z} is where the signal came from" })], out: {}, in: { run: "Run" } },
 };
 for (const t of Object.values(TYPES)) for (const p of t.props) p.type ||= "text";
+
+// A block of the scene can be at either end of a wire too. It is known by its place: "@x,y,z".
+export const BLOCK = { label: "Block", icon: "stone", about: "", props: [], out: { used: "a player right-clicks it", broken: "a player breaks it", step: "a player steps on it" }, in: { show: "Put it back", hide: "Take it away" } };
+// What blocks can be, besides what they are.
+export const TRAITS = {
+  protect: { label: "Protected", icon: "iron_bars", about: "Players cannot break it" },
+  lock: { label: "Locked", icon: "tripwire_hook", about: "Right-clicking does not open or use it" },
+  bounce: { label: "Bouncy", icon: "slime_ball", about: "Throws players into the air" },
+  hurt: { label: "Painful", icon: "cactus", about: "Hurts players who step on it" },
+  crumble: { label: "Crumbling", icon: "sand", about: "Breaks under players, and is back 5 seconds later" },
+};
+export const isBlock = (id) => id[0] === "@";
+
+// A property is either a value of its own or has the name of a variable in it: "{coins}".
+export const NAME = /\{([A-Za-z_][\w.]*)\}/g;
+export const namesIn = (v) => typeof v === "string" ? [...v.matchAll(NAME)].map((m) => m[1]) : [];
+export const bound = (v) => /^\{[A-Za-z_][\w.]*\}$/.test(v) ? v.slice(1, -1) : null;
+// The properties as they are drawn here, where nobody knows yet what a variable will be.
+export const real = (c) => Object.fromEntries(Object.entries(c.props).map(([k, v]) => { const p = TYPES[c.type].props.find((q) => q.key === k); return [k, p && p.type !== "text" && namesIn(v).length ? structuredClone(p.value) : v]; }));
 
 export const defaults = (type) => Object.fromEntries(TYPES[type].props.map((p) => [p.key, structuredClone(p.value)]));
 export const GROUPS = [...new Set(Object.values(TYPES).map((t) => t.group))];

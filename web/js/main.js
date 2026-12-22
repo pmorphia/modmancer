@@ -8,6 +8,7 @@ import * as E from "./editor.js";
 import { drawLibrary } from "./panels.js";
 import "./run.js";
 import "./resize.js";
+import { openLooks } from "./look.js";
 import * as scripts from "./scripts.js";
 import * as resources from "./resources.js";
 import * as mod from "./mod.js";
@@ -38,6 +39,7 @@ export function go(tab, detail) {
   emit("tab", tab);
 }
 on("go", go);
+on("open-script", (module) => { const name = module.replace(/^scripts\//, ""); app.project.scripts[name] ? go("scripts", name) : go("resources", module + ".fw"); });
 
 function markTab() {
   for (const b of $("#tabs").querySelectorAll("button")) { const on_ = b.dataset.tab === app.tab; b.setAttribute("aria-selected", on_); b.tabIndex = on_ ? 0 : -1; if (on_) { const x = b.offsetLeft + b.offsetWidth / 2 - 7; if (Math.abs(x - hopX.target) > 1) { hopX.target = x; hop = 0; leap(); } } }
@@ -85,9 +87,9 @@ addEventListener("blur", settle);
 async function load(info, fresh) {
   if (info) { app.info = info; app.project = info.project; }
   const p = app.project;
-  app.scene = { origin: { mode: "ground", x: 0, y: 64, z: 0 }, components: [], links: [], palette: [], blocks: [], content: [], quiet: true, ...(p.scene || {}) };
+  app.scene = { origin: { mode: "ground", x: 0, y: 64, z: 0 }, components: [], links: [], palette: [], blocks: [], content: [], quiet: true, variables: [], marks: {}, ...(p.scene || {}) };
   app.problems = [];
-  E.forget(); S.selected.clear();
+  E.forget(); S.selected.clear(); E.chosen.clear();
   E.bar.slots = app.scene.hotbar || E.bar.slots; E.bar.active = 0;
   await mc.loadOwn();
   W.loadBlocks(app.scene);
@@ -96,7 +98,7 @@ async function load(info, fresh) {
   $("#project-name").textContent = p.about["Jar.name"] || p.id;
   document.title = `${p.about["Jar.name"] || p.id} · Modmancer`;
   $("#saved").textContent = "";
-  W.rebuildGround(); W.reveal();
+  W.rebuildGround(); W.reveal(); emit("marks"); emit("loaded");
   if (fresh) E.save();
 }
 // A new mod starts with a small place to stand on.
@@ -152,7 +154,7 @@ async function boot() {
     emit("ready");
     const hour = new Date().getHours();
     setTheme(app.settings.theme || (hour >= 7 && hour < 17 ? "noon" : hour >= 17 && hour < 21 ? "dusk" : "night"), 0, 0, false);
-    buildDial(); buildTabs(); $("#help").append(icon("help"));
+    buildDial(); buildTabs(); $("#help").append(icon("help")); $("#look").append(icon("eye")); $("#look").onclick = openLooks;
     $("#brand").onclick = projects; $("#help").onclick = () => { if (!app.project) return; go("editor"); startTutorial(); };
     await mc.loadPack();
     W.startWorld();

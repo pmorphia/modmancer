@@ -4,7 +4,7 @@ import { app, $, h, on, styled, calm, tint } from "./util.js";
 import { Outline } from "./outline.js";
 import * as mc from "./mc.js";
 import * as W from "./world.js";
-import { TYPES } from "./components.js";
+import { TYPES, BLOCK, real, isBlock } from "./components.js";
 import { creature, hasModel } from "./mobs.js";
 
 export const views = new Map();          // component id → { group, component, box, ... }
@@ -15,7 +15,7 @@ const accent = () => new THREE.Color(tint("--accent")), second = () => new THREE
 
 // How a component's region reaches: [width, height, depth], standing on its position.
 export function extent(c) {
-  const p = c.props;
+  const p = real(c);
   if (c.type === "zone" || c.type === "door") return [p.width, p.height, p.depth];
   if (["effect", "vitals", "checkpoint"].includes(c.type) && p.radius > 0) return [p.radius * 2, Math.min(p.radius * 2, 3), p.radius * 2];
   if (c.type === "button") return [p.width, p.height, p.width];
@@ -61,7 +61,7 @@ export function textPicture(text, background = false) {
 }
 
 async function dress(view) {
-  const c = view.component, g = new THREE.Group(), p = c.props, made = ++view.version;
+  const c = view.component, g = new THREE.Group(), p = real(c), made = ++view.version;
   const add = (o, y = 0) => { o.position.y += y; g.add(o); return o; };
   const token = async (icon, y = 0.95, size = 0.62) => {
     const m = icon.startsWith?.("block:") ? new THREE.Mesh(mc.geometryOf(icon.slice(6)), mc.solid) : await mc.extruded(icon);
@@ -143,6 +143,11 @@ const wireMaterial = (script) => new THREE.ShaderMaterial({
   fragmentShader: "varying vec2 u; uniform vec3 color; uniform float time, length_; void main() { float k = fract((floor(u.x * length_ * 8.0) / 8.0 - time * 2.2) / 2.4); float spark = smoothstep(0.72, 1.0, k); gl_FragColor = vec4(mix(color * 0.75, color + 0.45, spark), 0.55 + spark * 0.45);\n#include <colorspace_fragment>\n}",
 });
 const wires = [];
+const typeOf = (id) => isBlock(id) ? BLOCK : TYPES[views.get(id).component.type];
+export function port(id) {               // where wires touch a component or a block
+  if (isBlock(id)) { const [x, y, z] = id.slice(1).split(",").map(Number); return new THREE.Vector3(x + 0.5, y + 1.02, z + 0.5); }
+  return portOf(views.get(id));
+}
 const portOf = (v) => new THREE.Vector3(v.component.pos[0], v.component.pos[1] + (extent(v.component)?.[1] || v.height) * 0.62, v.component.pos[2]);
 export function curve(a, b) {
   const lift = Math.min(2.2, a.distanceTo(b) * 0.28) + 0.25;
@@ -153,23 +158,23 @@ function drawWires() {
   wires.length = 0;
   const scripts = new Map();
   for (const l of app.scene.links) {
-    const a = views.get(l.from), b = views.get(l.to);
-    if (!a || (l.to && !b)) continue;
-    const from = portOf(a);
+    if (!isBlock(l.from) && !views.has(l.from) || (l.to && !isBlock(l.to) && !views.has(l.to))) continue;
+    const from = port(l.from);
     let to, scroll;
-    if (b) to = portOf(b);
+    if (l.to) to = port(l.to);
     else {                               // a function has no place, so its scroll floats above
       const i = scripts.get(l.from) || 0;
       scripts.set(l.from, i + 1);
-      to = new THREE.Vector3(a.component.pos[0] + 0.9 + i * 0.7, a.component.pos[1] + (extent(a.component)?.[1] || a.height) + 0.8, a.component.pos[2]);
+      const v = views.get(l.from);
+      to = v ? new THREE.Vector3(v.component.pos[0] + 0.9 + i * 0.7, v.component.pos[1] + (extent(v.component)?.[1] || v.height) + 0.8, v.component.pos[2]) : from.clone().add(new THREE.Vector3(0.3 + i * 0.7, 0.9, 0));
       scroll = new THREE.Group(); scroll.position.copy(to); wireRoot.add(scroll);
       mc.extruded("written_book").then((m) => { m.scale.setScalar(0.45); scroll.add(m); });
     }
-    const path = curve(from, to), length = path.getLength(), material = wireMaterial(!b);
+    const path = curve(from, to), length = path.getLength(), material = wireMaterial(!l.to);
     material.uniforms.length_.value = length;
     const mesh = new THREE.Mesh(new THREE.TubeGeometry(path, 28, 0.028, 5), material);
     wireRoot.add(mesh);
-    const words = `${TYPES[a.component.type].out[l.event] || l.event} → ${b ? TYPES[b.component.type].in[l.action] || l.action : l.action.split(".").pop() + "()"}`;
+    const words = `${typeOf(l.from).out[l.event] || l.event} → ${l.to ? typeOf(l.to).in[l.action] || l.action : l.action.split(".").pop() + "()"}`;
     const label = h("span.wire", words); $("#labels").append(label);
     wires.push({ link: l, mesh, label, scroll, middle: path.getPoint(0.5) });
   }
@@ -181,7 +186,7 @@ let loose;
 export function looseWire(from, to) {
   if (loose) { wireRoot.remove(loose); loose.geometry.dispose(); loose = null; }
   if (!from) return;
-  const path = curve(portOf(views.get(from)), to);
+  const path = curve(port(from), to);
   loose = new THREE.Mesh(new THREE.TubeGeometry(path, 24, 0.035, 5), wireMaterial(false));
   loose.material.uniforms.length_.value = path.getLength();
   wireRoot.add(loose);
@@ -190,6 +195,7 @@ export function looseWire(from, to) {
 // Picking and marking ----------------------------------------------------------------------
 
 const outline = new Outline(W.scene, 3.2, 9);
+export const lit = new Set();            // selected blocks, by the names wires know them by
 export let hovered = null;
 export const hover = (id) => { hovered = id; };
 function corners(list, x0, y0, z0, x1, y1, z1) {
@@ -244,14 +250,14 @@ W.eachFrame((dt, time) => {
   for (const w of wires) {
     w.mesh.material.uniforms.time.value = time;
     if (w.scroll) w.scroll.rotation.y = time;
-    const near = selected.has(w.link.from) || selected.has(w.link.to), s = W.toScreen(w.middle);
+    const near = selected.has(w.link.from) || selected.has(w.link.to) || lit.has(w.link.from) || lit.has(w.link.to), s = W.toScreen(w.middle);
     label(w.label, near && !s.behind, s, "-50%");
   }
   if (loose) loose.material.uniforms.time.value = time;
   outline.edges(list);
 });
 const accent_ = new THREE.Color();
-const refresh = () => { accent_.copy(accent()); outline.color(accent_); };
+const refresh = () => { accent_.set(tint("--mark")); outline.color(accent_); };
 refresh();
-on("theme", refresh);
+on("theme", refresh); on("look", refresh);
 export { hasModel };

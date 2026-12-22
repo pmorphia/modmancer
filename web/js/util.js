@@ -16,6 +16,7 @@ export async function api(method, body = {}, patience = 0) {
   }
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "the host could not do that");
+  if (/^(scene|script|file\/(write|upload|delete|rename)|sound|project\/(about|open|new))/.test(method)) emit("written", method);
   return data;
 }
 export const projectUrl = (path) => `/project/${token}/${path.split("/").map(encodeURIComponent).join("/")}`;
@@ -67,7 +68,7 @@ export function debounce(f, wait) {
 
 // A color of the theme. Asking the page for it is slow, so it is asked once for each theme.
 let tints = {};
-on("theme", () => { tints = {}; });
+on("theme", () => { tints = {}; }); on("look", () => { tints = {}; });
 export const tint = (name) => tints[name] ||= getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 // Icons, drawn on an 11 by 11 grid like the textures they work on.
@@ -90,6 +91,9 @@ const GRIDS = {
   components: "...........|.####.####.|.#..#.#..#.|.#..#.#..#.|.####.####.|...........|.####...#..|.#..#..###.|.#..#.#####|.####..###.|........#..",
   blocks: "...........|.....#.....|...#####...|.#########.|.#.#####.#.|.#...#...#.|.#...#...#.|.#...#...#.|..##.#.##..|....###....|...........",
   items: "........##.|.......####|......####.|.....####..|....####...|.#.####....|.#####.....|..###......|.#####.....|##..##.....|#..........",
+  variables: "...........|...##.##...|..#.....#..|..#.....#..|..#..#..#..|.#..###..#.|..#..#..#..|..#.....#..|..#.....#..|...##.##...|...........",
+  shield: "...........|.#########.|.#...#...#.|.#...#...#.|.#...#...#.|.#########.|.#...#...#.|..#..#..#..|..#..#..#..|...#.#.#...|....###....",
+  bolt: "......###..|.....###...|....###....|...###.....|..#######..|.....###...|....###....|...###.....|...##......|..##.......|..#........",
   search: "...........|..####.....|.#....#....|.#....#....|.#....#....|.#....#....|..####.....|......#....|.......##..|........##.|...........",
   plus: "...........|.....#.....|.....#.....|.....#.....|.....#.....|.#########.|.....#.....|.....#.....|.....#.....|.....#.....|...........",
   close: "...........|.#.......#.|..#.....#..|...#...#...|....#.#....|.....#.....|....#.#....|...#...#...|..#.....#..|.#.......#.|...........",

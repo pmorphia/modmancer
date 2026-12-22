@@ -2,6 +2,7 @@
 import crypto
 import fs
 import json
+import regex
 import .project
 
 # A text as a Flywheel literal: braces are doubled so that nothing in it is interpolated.
@@ -136,6 +137,92 @@ private function argument(string parameter) returns string
     throw ValueError("a component cannot give a function a {type} ({parameter.trim()})")
 end
 
+# The call of a function of the mod, or what is wrong with it.
+private function arguments_of(string parameters) returns string[]
+    string[] out = []
+    if parameters.trim() != "" do
+        for p in parameters.split(",") do
+            out.push(argument(p))
+        end
+    end
+    return out
+end
+
+# Names in braces in the texts of a component.
+private function names_in(json.value v, string[] found) returns void
+    match json.kind(v)
+        case "string" do
+            for piece in json.as_string(v).split("{{").slice(1) do
+                var m = regex.groups("^([A-Za-z_][\\w.]*)\\}}", piece)
+                if m != null do
+                    found.push(m[0])
+                end
+            end
+        case "array" do
+            for item in json.items(v) do
+                names_in(item, found)
+            end
+        case "object" do
+            for key in json.keys(v) do
+                names_in(v[key], found)
+            end
+        else do
+            return
+    end
+end
+
+const string[] ALWAYS = ["player", "target", "x", "y", "z", "players"]
+
+function slug(string name) returns string
+    return regex.replace("^_+|_+$", regex.replace("[^a-z0-9]+", name.lower(), "_"), "")
+end
+
+# Blocks that are protected, locked, or at the end of a wire, as components of their own.
+private function block_parts(json.value scene) returns json.value[]
+    map<string, json.value> props = {}
+    map<string, bool> told = {}
+    if json.has(scene, "marks") do
+        for key in json.keys(scene["marks"]) do
+            props["@" + key] = scene["marks"][key]
+        end
+    end
+    for l in json.items(scene["links"]) do
+        if text(l, "from").starts_with("@") and not (text(l, "from") in props) do
+            props[text(l, "from")] = json.parse("{{}}")
+        end
+        if text(l, "to").starts_with("@") do
+            told[text(l, "to")] = true
+            if not (text(l, "to") in props) do
+                props[text(l, "to")] = json.parse("{{}}")
+            end
+        end
+    end
+    json.value[] out = []
+    if props.length == 0 do
+        return out
+    end
+    string[] palette = []
+    for p in json.items(scene["palette"]) do
+        palette.push(json.as_string(p))
+    end
+    int[] flat = []
+    for n in json.items(scene["blocks"]) do
+        flat.push(json.as_int(n))
+    end
+    for i in 0..<(flat.length // 4) do
+        var id = "@{flat[i * 4]},{flat[i * 4 + 1]},{flat[i * 4 + 2]}"
+        if id in props do
+            string[] all = ["\"state\":" + json.encode(palette[flat[i * 4 + 3]]), "\"told\":" + ("true" if id in told else "false")]
+            for key in json.keys(props[id]) do
+                all.push(json.encode(key) + ":" + json.stringify(props[id][key]))
+            end
+            out.push(json.parse("{{\"id\":" + json.encode(id) + ",\"type\":\"block\",\"name\":" + json.encode("Block " + id.slice(1).replace(",", " ")) +
+                ",\"yaw\":0,\"pos\":[{flat[i * 4]}.5,{flat[i * 4 + 1]},{flat[i * 4 + 2]}.5],\"props\":{{" + all.join(",") + "}}}}"))
+        end
+    end
+    return out
+end
+
 class Problem
     string part
     string message
@@ -192,11 +279,7 @@ function generate(string root, json.value scene) returns Result
         end
         string[] arguments = []
         try
-            if f.parameters.trim() != "" do
-                for p in f.parameters.split(",") do
-                    arguments.push(argument(p))
-                end
-            end
+            arguments = arguments_of(f.parameters)
         catch ValueError e
             problems.push(Problem(part, "{name}: {e.message}"))
             continue
@@ -211,12 +294,86 @@ function generate(string root, json.value scene) returns Result
         calls.push(branch)
     end
 
+    # What {{name}} stands for, where a text or a property asks for it.
+    json.value[] extra = block_parts(scene)
+    map<string, bool> own = {}
+    for name in ALWAYS do
+        own[name] = true
+    end
+    if json.has(scene, "variables") do
+        for v in json.items(scene["variables"]) do
+            own[text(v, "name")] = true
+        end
+    end
+    for c in json.items(scene["components"]) do
+        if text(c, "type") == "counter" do
+            own[slug(text(c, "name"))] = true
+        end
+    end
+    map<string, project.Value> values = {}
+    for v in project.values(root) do
+        values[v.name] = v
+    end
+    json.value[] everything = json.items(scene["components"])
+    everything.extend(extra)
+    string[] reads = []
+    map<string, bool> read = {}
+    for c in everything do
+        string[] names = []
+        names_in(c["props"], names)
+        for name in names do
+            if name in own or name in read do
+                continue
+            end
+            if not (name in values) do
+                if text(c, "type") != "command" do      # there, braces are also the game's own
+                    problems.push(Problem(text(c, "id"), "{text(c, "name")}: there is no variable called {name}"))
+                end
+                continue
+            end
+            read[name] = true
+            var v = values[name]
+            if not (v.module in modules) do
+                modules.push(v.module)
+            end
+            var module = "script_{modules.index_of(v.module)}"
+            string[] arguments = []
+            string value = "{module}.{v.member}"
+            if v.source == "saved" do
+                arguments = ["player"]
+                value = "flint.load_number({literal(v.member + "_")} + flint.uuid(player))"
+            else if v.source == "function" do
+                try
+                    arguments = arguments_of(v.parameters)
+                catch ValueError e
+                    problems.push(Problem(text(c, "id"), "{name}: {e.message}"))
+                    continue
+                end
+                value += "({arguments.join(", ")})"
+            end
+            value = "stage.tidy(double({value}))" if v.type == "number" else "stage.yes({value})" if v.type == "yes" else value
+            var branch = "    {"if" if reads.length == 0 else "else if"} name == {literal(name)} do\n"
+            if "player" in arguments do
+                branch += "        for player in people do\n            return {value}\n        end\n"
+            else do
+                branch += "        return {value}\n"
+            end
+            reads.push(branch)
+        end
+    end
+
     var packed = boxes(scene["blocks"])
     var stamp = crypto.sha1(json.encode(scene["palette"]) + packed).slice(0, 12)
     string[] pieces = []
-    for key in ["origin", "components", "links", "palette"] do
+    for key in ["origin", "links", "palette"] do
         pieces.push(json.encode(key) + ":" + json.stringify(scene[key]))
     end
+    string[] written = []
+    for c in everything do
+        written.push(json.stringify(c))
+    end
+    pieces.push("\"components\":[" + written.join(",") + "]")
+    pieces.push("\"variables\":" + (json.stringify(scene["variables"]) if json.has(scene, "variables") else "[]"))
     pieces.push("\"boxes\":" + json.encode(packed))
     pieces.push("\"quiet\":" + ("false" if json.has(scene, "quiet") and not json.as_bool(scene["quiet"]) else "true"))
     var data = "{{" + pieces.join(",") + "}}"
@@ -244,7 +401,9 @@ function generate(string root, json.value scene) returns Result
     else do
         code += "    flint.warn(\"there is no script \" + name)\n"
     end
-    code += "end\n\nstage.begin({whole}, {literal(stamp)}, call_script)\n"
+    code += "end\n\nfunction read_value(string name, flint.Player[] people, string who, int x, int y, int z) returns string?\n"
+    code += reads.join("") + ("    end\n" if reads.length > 0 else "") + "    return null\n"
+    code += "end\n\nstage.begin({whole}, {literal(stamp)}, call_script, read_value)\n"
     var things = "# Items and blocks made in Modmancer; it writes this file again when they change.\nimport flint\n\n" + content(scene).join("\n") + "\n"
     return Result(code, things, problems)
 end

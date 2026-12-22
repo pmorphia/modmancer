@@ -1,5 +1,5 @@
 // Runs the game with the mod through Flint, and shows what it says.
-import { app, api, $, h, icon, toast, animate, SOFT, emit, on, blip } from "./util.js";
+import { app, api, $, h, icon, toast, animate, SOFT, emit, on, blip, debounce, setSetting } from "./util.js";
 import { save } from "./editor.js";
 
 const panel = $("#console");
@@ -10,6 +10,7 @@ export function drawPlay() {
   const b = $("#play");
   b.replaceChildren(icon(job ? "stop" : "play"), starting ? "Starting" : job && stopping ? "Stopping" : job ? "Stop" : "Play");
   b.setAttribute("aria-busy", starting || (!!job && stopping));
+  drawReady();
   b.title = job ? "Stop the game" : "Try the mod in Minecraft (F5)";
 }
 export function openConsole() {
@@ -35,11 +36,13 @@ export async function run(mode = "client") {
   try {
     emit("before-run");
     await save.now();
-    const { id } = await api("run/start", { mode }, 20);
+    const waiting = mode === "client" && app.settings.ready ? (await api("run/show", {}, 20)).id : 0;
+    warm = { id: 0, state: "off" };
+    const { id } = waiting ? { id: waiting } : await api("run/start", { mode }, 20);
     job = id; starting = false; drawPlay(); if (mode === "client") { emit("playing"); blip("launch"); }
     openConsole(); output.replaceChildren(); follow = true;
     title.textContent = NAMES[mode];
-    write(mode === "client" ? "Building the mod and starting Minecraft. The first time takes a while.\n" : "");
+    write(waiting ? "The game was loaded already: here it is.\n" : mode === "client" ? "Building the mod and starting Minecraft. The first time takes a while.\n" : "");
     let offset = 0, log = "", lost = 0;
     for (;;) {
       let r;
@@ -60,8 +63,50 @@ export async function run(mode = "client") {
     }
   } catch (e) { toast(e.message, "bad"); }
   job = 0; starting = stopping = false; drawPlay(); emit("played");
+  prepare();
 }
 export async function stop() { if (!job || stopping) return; stopping = true; drawPlay(); await api("run/stop", { id: job }, 10).catch((e) => { stopping = false; drawPlay(); toast(e.message, "bad"); }); }
 $("#play").addEventListener("click", () => run());
+
+// The lightning switch: the game waits, loaded and without a window, and is loaded again after
+// every change. Play then only has to show it.
+let warm = { id: 0, state: "off" }, turn = 0;
+const SAYS = { off: "Load the game in the background, so that Play starts at once", loading: "Loading the game in the background", ready: "The game is ready: Play shows it at once", trouble: "The game could not be loaded in the background" };
+function drawReady() {
+  const b = $("#ready"), on_ = !!app.settings.ready, state = !on_ ? "off" : job ? "off" : warm.state;
+  if (!b.firstChild) b.append(icon("bolt"));
+  b.setAttribute("aria-checked", on_); b.dataset.state = state;
+  b.title = on_ && state !== "off" ? SAYS[state] + (warm.text ? "\n" + warm.text : "") + "\nClick to turn this off" : on_ ? "Loads the game again when you are done playing" : SAYS.off;
+}
+const setWarm = (state, text = "") => {
+  if (state === warm.state && text === warm.text) return;
+  if (state === "ready") { blip("ready"); animate($("#ready"), [{ transform: "scale(1.5) rotate(-14deg)" }, { transform: "none" }], { duration: 600 }); }
+  Object.assign(warm, { state, text }); drawReady();
+};
+async function load() {
+  if (!app.settings.ready || job || starting || !app.project) return;
+  const mine = ++turn;
+  setWarm("loading");
+  try {
+    const { id } = await api("run/warm", {}, 60);
+    warm.id = id;
+    while (mine === turn && !job && !starting && app.settings.ready) {
+      const r = await api("run/state", { id }, 10);
+      if (mine !== turn || r.replaced) break;
+      if (!r.alive) { setWarm("trouble", r.text.replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n").slice(-4).join("\n")); break; }
+      setWarm(r.ready ? "ready" : "loading");
+      await new Promise((d) => setTimeout(d, r.ready ? 20000 : 1500));
+    }
+  } catch (e) { if (mine === turn) setWarm("trouble", e.message); }
+}
+const prepare = debounce(load, 2500);
+on("written", () => { if (!app.settings.ready || job || starting) return; if (app.project && warm.state !== "off") setWarm("loading"); prepare(); });
+on("loaded", () => prepare()); on("ready", () => drawPlay());
+$("#ready").addEventListener("click", () => {
+  const on_ = !app.settings.ready;
+  setSetting("ready", on_); blip(on_ ? "launch" : "off");
+  if (on_) { if (!app.settings.readyTold) { setSetting("readyTold", true); toast("Minecraft now loads in the background after every change. It needs about 1.5 GB of memory while it waits"); } load(); }
+  else { turn++; warm = { id: 0, state: "off" }; api("run/cool").catch(() => {}); drawReady(); }
+});
 addEventListener("keydown", (e) => { if (e.key === "F5") { e.preventDefault(); run(); } });
 drawPlay();

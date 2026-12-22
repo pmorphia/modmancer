@@ -1,4 +1,5 @@
 # A Flint project as Modmancer sees it: its settings, files, functions, pictures, and sounds.
+import crypto
 import fs
 import json
 import regex
@@ -148,4 +149,78 @@ function declared(string root, string calls) returns string[]
         end
     end
     return names
+end
+
+# Something of the mod's own files that `{{name}}` can stand for: a variable at the top of a file,
+# a number that scripts save for each player, or a function that gives something back.
+class Value
+    string name
+    string type                   # number, text, or yes
+    string source                 # variable, saved, or function
+    string module
+    string member                 # the variable, the key, or the function
+    string parameters
+end
+
+private function kind_of(string type, string value) returns string
+    if type in ["double", "float", "int"] or (type == "var" and regex.matches("-?\\d+(\\.\\d+)?", value)) do
+        return "number"
+    else if type == "string" or (type == "var" and value.starts_with("\"")) do
+        return "text"
+    else if type == "bool" or (type == "var" and value in ["true", "false"]) do
+        return "yes"
+    end
+    return ""
+end
+
+function values(string root) returns Value[]
+    Value[] all = []
+    for file in files(root) do
+        if not file.ends_with(".fw") or file == SCENE or file == "tests.fw" or file.starts_with("modmancer/") do
+            continue
+        end
+        var module = file.slice(0, file.length - 3)
+        map<string, bool> seen = {}
+        for line in fs.read(fs.join(root, file)).lines() do
+            var v = regex.groups("^(?:public\\s+)?(?:const\\s+)?(double|float|int|string|bool|var)\\s+(\\w+)\\s*=\\s*(.*)$", line)
+            if v != null and kind_of(v[0], v[2].trim()) != "" do
+                all.push(Value(v[1].slice(2) if v[1].starts_with("v_") else v[1], kind_of(v[0], v[2].trim()), "variable", module, v[1], ""))
+            end
+            var k = regex.groups("flint\\.(?:load|save)_number\\(\"(\\w+)_\" \\+ flint\\.uuid\\(", line)
+            if k != null and not k[0].starts_with("mm_") and not (k[0] in seen) do
+                seen[k[0]] = true
+                all.push(Value(k[0], "number", "saved", module, k[0], ""))
+            end
+        end
+    end
+    for f in functions(root) do
+        if kind_of(f.result, "") != "" and f.name != "main" do
+            all.push(Value(f.name, kind_of(f.result, ""), "function", f.module, f.name, f.parameters))
+        end
+    end
+    # The first of several with one name keeps it; the others are called file.name.
+    map<string, string> taken = {}
+    Value[] out = []
+    for v in all do
+        if v.name in taken do
+            if v.source == "saved" and taken[v.name] == "saved" do
+                continue
+            end
+            v.name = fs.basename(v.module) + "." + v.name
+        end
+        if not (v.name in taken) do
+            taken[v.name] = v.source
+            out.push(v)
+        end
+    end
+    return out
+end
+
+# The same for the same files, whatever their dates are.
+function stamp(string root) returns string
+    string all = ""
+    for file in files(root) do
+        all += file + crypto.sha1(fs.read(fs.join(root, file)))
+    end
+    return crypto.sha1(all)
 end
