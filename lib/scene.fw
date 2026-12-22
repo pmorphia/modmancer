@@ -116,8 +116,32 @@ private function content(json.value scene) returns string[]
     return out
 end
 
+# What a wire gives where a function wants a kind of item, block, and so on: a wire knows none.
+const map<string, string> PICKED = {"item": "diamond", "block": "stone", "mob": "zombie", "effect": "speed", "sound": "entity.experience_orb.pickup", "particle": "flame"}
+
+# The kinds of the texts that a function made of blocks gets, from the blocks themselves.
+private function kinds_of(string root, project.Function f) returns map<string, string>
+    map<string, string> out = {}
+    var file = fs.join(root, "modmancer/{f.module}.json")
+    if not fs.exists(file) do
+        return out
+    end
+    try
+        for b in json.items(json.parse(fs.read(file))["blocks"]["blocks"]) do
+            if text(b, "type") == "m_function" and text(b["fields"], "NAME") == f.name and json.has(b, "extraState") do
+                for p in json.items(b["extraState"]["params"]) do
+                    out[text(p, "n")] = text(p, "k")
+                end
+            end
+        end
+    catch Error e
+        out = {}                                 # not made of blocks as we know them
+    end
+    return out
+end
+
 # One argument of a call from a wire, by the parameter's type and name.
-private function argument(string parameter) returns string
+private function argument(string parameter, map<string, string> kinds) returns string
     var words = parameter.split("=")[0].trim().split()
     var type = words[0]
     var name = words[words.length - 1]
@@ -129,7 +153,14 @@ private function argument(string parameter) returns string
         return name if name in ["x", "y", "z"] else "0"
     else if type == "double" or type == "float" do
         return "double({name})" if name in ["x", "y", "z"] else "0.0"
+    else if type == "flint.World" or type == "World" do
+        return "flint.overworld()"
+    else if type == "flint.Stack" or type == "Stack" do
+        return "flint.held(player)"
     else if type == "string" do
+        if name in kinds and kinds[name] in PICKED do
+            return literal(PICKED[kinds[name]])
+        end
         return "who"
     else if type == "bool" do
         return "false"
@@ -138,11 +169,11 @@ private function argument(string parameter) returns string
 end
 
 # The call of a function of the mod, or what is wrong with it.
-private function arguments_of(string parameters) returns string[]
+private function arguments_of(string parameters, map<string, string> kinds = {}) returns string[]
     string[] out = []
     if parameters.trim() != "" do
         for p in parameters.split(",") do
-            out.push(argument(p))
+            out.push(argument(p, kinds))
         end
     end
     return out
@@ -279,14 +310,14 @@ function generate(string root, json.value scene) returns Result
         end
         string[] arguments = []
         try
-            arguments = arguments_of(f.parameters)
+            arguments = arguments_of(f.parameters, kinds_of(root, f))
         catch ValueError e
             problems.push(Problem(part, "{name}: {e.message}"))
             continue
         end
         var call = "script_{modules.index_of(f.module)}.{f.name}({arguments.join(", ")})"
         var branch = "    {"if" if calls.length == 0 else "else if"} name == {literal(name)} do\n"
-        if "player" in arguments do
+        if arguments.join(" ").contains("player") do
             branch += "        for player in people do\n            {call}\n        end\n"
         else do
             branch += "        {call}\n"
@@ -326,7 +357,7 @@ function generate(string root, json.value scene) returns Result
                 continue
             end
             if not (name in values) do
-                if text(c, "type") != "command" do      # there, braces are also the game's own
+                if not (text(c, "type") in ["command", "commandblock"]) do      # there, braces are also the game's own
                     problems.push(Problem(text(c, "id"), "{text(c, "name")}: there is no variable called {name}"))
                 end
                 continue
@@ -353,7 +384,7 @@ function generate(string root, json.value scene) returns Result
             end
             value = "stage.tidy(double({value}))" if v.type == "number" else "stage.yes({value})" if v.type == "yes" else value
             var branch = "    {"if" if reads.length == 0 else "else if"} name == {literal(name)} do\n"
-            if "player" in arguments do
+            if arguments.join(" ").contains("player") do
                 branch += "        for player in people do\n            return {value}\n        end\n"
             else do
                 branch += "        return {value}\n"
@@ -375,6 +406,7 @@ function generate(string root, json.value scene) returns Result
     pieces.push("\"components\":[" + written.join(",") + "]")
     pieces.push("\"variables\":" + (json.stringify(scene["variables"]) if json.has(scene, "variables") else "[]"))
     pieces.push("\"boxes\":" + json.encode(packed))
+    pieces.push("\"land\":" + ("true" if not (project.setting(root, "World", "type", "flat") in ["flat", ""]) else "false"))
     pieces.push("\"quiet\":" + ("false" if json.has(scene, "quiet") and not json.as_bool(scene["quiet"]) else "true"))
     var data = "{{" + pieces.join(",") + "}}"
 

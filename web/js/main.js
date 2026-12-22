@@ -1,6 +1,6 @@
 // Starts the editor, and moves between its four workspaces.
-import { app, api, $, h, icon, on, emit, animate, SOFT, blip, toast, ask, calm, Spring } from "./util.js";
-import { setTheme, buildDial } from "./theme.js";
+import { app, api, $, h, icon, on, emit, animate, blip, toast, ask, calm, Spring } from "./util.js";
+import { setTheme, buildDial, tiles } from "./theme.js";
 import * as mc from "./mc.js";
 import * as W from "./world.js";
 import * as S from "./stage.js";
@@ -8,6 +8,7 @@ import * as E from "./editor.js";
 import { drawLibrary } from "./panels.js";
 import "./run.js";
 import "./resize.js";
+import "./watch.js";
 import { openLooks } from "./look.js";
 import * as scripts from "./scripts.js";
 import * as resources from "./resources.js";
@@ -25,11 +26,24 @@ export function go(tab, detail) {
   app.tab = tab;
   if (from !== tab) {
     document.activeElement?.blur?.();
-    next.hidden = false;
-    // The workspaces are sides of one block, and it turns.
-    animate(old, [{ transform: "none", transformOrigin: way > 0 ? "100% 50%" : "0% 50%" }, { transform: `perspective(1600px) translateX(${-way * 100}%) rotateY(${-way * 88}deg)`, transformOrigin: way > 0 ? "100% 50%" : "0% 50%" }], { duration: 560, easing: SOFT }).onfinish = () => { if (app.tab !== from) old.hidden = true; if (app.tab === tab) W.setAwake(tab === "editor"); };
-    animate(next, [{ transform: `perspective(1600px) translateX(${way * 100}%) rotateY(${way * 88}deg)`, transformOrigin: way > 0 ? "0% 50%" : "100% 50%" }, { transform: "none", transformOrigin: way > 0 ? "0% 50%" : "100% 50%" }], { duration: 560, easing: SOFT });
-    if (tab === "editor") W.setAwake(true);
+    // The workspaces are sides of one block, and it turns, seen from a little above and without
+    // perspective: each side is then a flat shape that only stretches and leans, which plain matrices
+    // can do. Never use 3D transforms on pages: with much on them, WebKit stops drawing for seconds.
+    for (const v of $("#views").children) { v.getAnimations().forEach((a) => a.cancel()); v.classList.remove("turns"); v.hidden = v !== old && v !== next; }
+    W.setAwake(tab === "editor");
+    const half = $("#views").clientWidth / 2, high = 0.1;
+    const side = (fresh) => {
+      const out = [];
+      for (let i = 0; i <= 30; i++) {
+        const t = i / 30, a = t * t * (3 - 2 * t) * Math.PI / 2, c = Math.cos(a), s = Math.sin(a), k = 1 - 0.13 * Math.sin(a * 2);
+        const [wide, lean, x, y] = fresh ? [s, -c, c, s - 1] : [c, s, -s, c - 1];      // of a side that is 2 wide
+        out.push({ transform: `matrix(${[Math.max(0.002, wide) * k, way * lean * high * k, 0, k, way * x * half * k, y * half * high * k].map((n) => n.toFixed(5)).join()})` });
+      }
+      return out;
+    };
+    old.classList.add("turns"); next.classList.add("turns");
+    animate(old, side(false), { duration: 560, easing: "linear", fill: "forwards" });
+    animate(next, side(true), { duration: 560, easing: "linear" }).onfinish = () => { next.classList.remove("turns"); old.classList.remove("turns"); old.getAnimations().forEach((a) => a.cancel()); old.hidden = true; };
     blip("tab", 0.9 + names.indexOf(tab) * 0.12);
   }
   markTab();
@@ -101,6 +115,7 @@ async function load(info, fresh) {
   W.rebuildGround(); W.reveal(); emit("marks"); emit("loaded");
   if (fresh) E.save();
 }
+const WORLDS = [["flat", "Flat"], ["normal", "Landscape, from a seed"]];
 // A new mod starts with a small place to stand on.
 function starter() {
   const b = (x, y, z, s) => W.setBlock(x, y, z, s);
@@ -115,14 +130,14 @@ function projects() {
   const opened = async (work, fresh) => {
     try { if (E.save.waiting()) await E.save.now(); const info = await work; close(); stopTutorial(false); await load(info, fresh); go("editor"); if (app.tab !== "editor") return; greet(); } catch (e) { toast(e.message, "bad"); }
   };
-  const make = async () => { const v = await ask("New mod", [{ key: "name", label: "Name", placeholder: "Crystal Caves", check: (n) => /^[a-z]/i.test(n.trim()) && n.trim().length > 1 ? "" : "Start with a letter, and use 2 or more" }, { key: "directory", label: "In the folder", value: app.info.cwd }], "Start it"); if (v) opened(api("project/new", v), true); };
+  const make = async () => { const v = await ask("New mod", [{ key: "name", label: "Name", placeholder: "Crystal Caves", check: (n) => /^[a-z]/i.test(n.trim()) && n.trim().length > 1 ? "" : "Start with a letter, and use 2 or more" }, ...(app.info.worlds ? [{ key: "world", label: "World", value: "flat", options: WORLDS }, { key: "seed", label: "Seed", placeholder: "Any", hint: "A number or words. The same seed makes the same land.", when: (v) => v.world !== "flat" }] : []), { key: "directory", label: "In the folder", value: app.info.cwd }], "Start it"); if (v) opened(api("project/new", v), true); };
   const find = async () => { const v = await ask("Open a mod", [{ key: "path", label: "Its folder, the one with jar.cw", value: app.info.cwd }], "Open"); if (v) opened(api("project/open", v)); };
   const box = h("div", { id: "projects", onpointerdown: (e) => e.target === box && app.project && close() }, h("div.welcome.px",
     h("div.left", h("div", h("h1", "Modmancer"), h("p", "Walk through your mod while you make it. Place things, connect them, press Play.")), h("div", { style: { display: "grid", gap: "6px" } }, h("button.solid", { onclick: make }, icon("plus"), "New mod"), h("button.ghost", { onclick: find }, icon("import"), "Open a folder"))),
     h("div.recent", h("h2", "Your mods"), app.info.recent.length ? app.info.recent.map((p) => h("button", { onclick: () => opened(api("project/open", { path: p })) }, p.split("/").pop(), h("small", p))) : h("p", { style: { color: "var(--dim)" } }, "Mods you open appear here."),
       !app.info.flint && h("div.warning", "Flint is not installed. Get it with: pulley pull polymorphia.flint"), !app.info.makesJars && h("div.warning", "This Flywheel cannot build mods; version 2.37 or newer can. Editing works."))));
   $("#layer").append(box); addEventListener("keydown", key, true);
-  animate(box.firstChild, [{ transform: "rotateX(-28deg) translateY(60px)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 700 });
+  animate(box.firstChild, [{ transform: "translateY(46px)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 520 });
   api("info").then((i) => { app.info = i; }).catch(() => {});
 }
 function greet() {
@@ -134,19 +149,21 @@ function greet() {
 function openCurtain() {
   const c = $("#curtain");
   if (calm()) return c.remove();
-  c.querySelector("p").remove(); blip("open");
-  const T = 64, cx = innerWidth / 2, cy = innerHeight / 2, reach = Math.hypot(cx, cy), tiles = [], begin = performance.now();
-  for (let y = T / 2; y < innerHeight + T; y += T) for (let x = T / 2; x < innerWidth + T; x += T) tiles.push([x, y, Math.hypot(x - cx, y - cy) / reach * 0.6 + Math.random() * 0.12]);
-  (function tick(now) {
-    const t = (now - begin) / 900;
-    if (t >= 1) return c.remove();
-    let d = "";
-    for (const [x, y, s] of tiles) { const k = Math.min(1, Math.max(0, (t - s) / 0.26)), r = (T / 2 + 0.5) * (1 - k * k); if (r > 0.5) d += `M${(x - r).toFixed(1)} ${(y - r).toFixed(1)}h${(r * 2).toFixed(1)}v${(r * 2).toFixed(1)}h-${(r * 2).toFixed(1)}z`; }
-    c.style.clipPath = `path("${d || "M0 0"}")`;
-    requestAnimationFrame(tick);
-  })(begin);
+  blip("open");
+  const t = tiles(getComputedStyle(c).backgroundColor, innerWidth / 2, innerHeight / 2, false, 900);
+  c.remove(); t.done.then(t.gone);
 }
 
+// Blocks and the preview of pictures take a moment to start: better behind the curtain than on the first visit.
+async function warm() {
+  for (const [tab, start] of [["scripts", () => scripts.draw()], ["resources", () => resources.draw()]]) {
+    const view = $("#view-" + tab);
+    view.style.visibility = "hidden"; view.hidden = false;
+    try { await start(); } catch (e) { console.error(e); }
+    if (app.tab !== tab) view.hidden = true;
+    view.style.visibility = "";
+  }
+}
 async function boot() {
   try {
     app.info = await api("info");
@@ -159,6 +176,7 @@ async function boot() {
     await mc.loadPack();
     W.startWorld();
     if (app.project) await load(); else W.reveal();
+    if (app.project) await warm();
     openCurtain();
     app.project ? greet() : projects();
   } catch (e) {

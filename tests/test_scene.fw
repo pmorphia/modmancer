@@ -120,3 +120,11 @@ function test_marked_blocks_become_parts()
     testing.assert(code.contains("@1,0,0"))
     testing.assert(not code.contains("\\\"id\\\":\\\"@9,9,9"))
 end
+
+function test_a_wire_gives_what_blocks_ask_for()
+    make({"jar.cw": JAR, "demo.fw": "", "scripts/hi.fw": "import flint\nfunction hello(flint.Player player, string prize, string word, flint.World w, flint.Stack s) returns void\nend\n",
+        "modmancer/scripts/hi.json": "{{\"blocks\":{{\"blocks\":[{{\"type\":\"m_function\",\"fields\":{{\"NAME\":\"hello\"}},\"extraState\":{{\"params\":[{{\"n\":\"player\",\"k\":\"player\"}},{{\"n\":\"prize\",\"k\":\"item\"}},{{\"n\":\"word\",\"k\":\"text\"}}]}}}}]}}}}"})
+    var made = scene.generate(root, empty("{{\"from\":\"c1\",\"event\":\"enter\",\"to\":\"\",\"action\":\"scripts/hi.hello\"}}"))
+    testing.assert(made.problems.length == 0)
+    testing.assert(made.code.contains("hello(player, \"diamond\", who, flint.overworld(), flint.held(player))"), made.code)
+end

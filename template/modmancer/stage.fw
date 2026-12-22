@@ -3,6 +3,7 @@
 # belongs in scripts/ or in the mod's main file.
 import flint
 import json
+import regex
 
 class Part
     string id
@@ -84,6 +85,7 @@ private string source = ""
 private Signal now = Signal("", 0, 0, 0, 0)                 # whom and where names in braces are about
 private map<string, Variable> variables = {}
 private map<string, string> shown = {}                      # texts and bars with names in them, as last shown
+private map<string, bool> fresh = {}                        # command blocks that were just set off
 private map<string, string> standing = {}                   # the marked block under each player
 private function(string, flint.Player[], string, int, int, int) returns string? values = nothing
 private string stamp = ""
@@ -100,6 +102,9 @@ private int origin_x = 0
 private int origin_y = 0
 private int origin_z = 0
 private bool playing = false
+private string run_tag = "mm_r0"
+private string drop_tag = "mm_d0"
+private int since_sweep = 0
 private bool quiet = true
 private function(string, flint.Player[], string, int, int, int) returns void scripts = nobody
 
@@ -449,16 +454,31 @@ function mm_start() returns void
     origin_z = json.as_int(origin["z"])
     origin_y = json.as_int(origin["y"])
     quiet = not json.has(scene, "quiet") or json.as_bool(scene["quiet"])
+    # In a landscape 0 0 can be at sea, far from the players: count from where the game starts them.
+    if json.as_bool(scene["land"]) and json.as_string(origin["mode"]) == "ground" do
+        if not flint.is_saved("mm_start_x") do
+            var begin_ = flint.world_spawn(flint.overworld())
+            flint.save_int("mm_start_x", flint.place_x(begin_))
+            flint.save_int("mm_start_z", flint.place_z(begin_))
+        end
+        origin_x += flint.load_int("mm_start_x")
+        origin_z += flint.load_int("mm_start_z")
+    end
     var middle = flint.place(flint.overworld(), origin_x, 64, origin_z)
     flint.block_at(middle)                       # loads the chunk
     if json.as_string(origin["mode"]) == "ground" do
         string kept = "mm_ground_{origin_x}_{origin_z}"
         if not flint.is_saved(kept) do
-            flint.save_int(kept, flint.place_y(flint.surface(middle)))
+            var ground = flint.surface(middle)
+            while regex.contains("leaves|_log|mushroom_block", flint.block_at(flint.offset(ground, 0, -1, 0))) do
+                ground = flint.offset(ground, 0, -1, 0)      # not on top of a tree
+            end
+            flint.save_int(kept, flint.place_y(ground))
         end
         origin_y = flint.load_int(kept)
     end
     keep_loaded(scene)
+    tidy_up()
     build(scene)
     flint.after(1.5, "mm_ready")                 # when the entities of an earlier run are there
 end
@@ -484,6 +504,65 @@ private function numbers(string text) returns int[]
     return out
 end
 
+private function clear(int[] b) returns void
+    var world = flint.overworld()
+    flint.fill(flint.place(world, b[0], b[1], b[2]), flint.place(world, b[3], b[4], b[5]), "air")
+end
+
+# The box in the world that a component fills with blocks of its own, or nothing.
+private function own_blocks(Part p) returns int[]
+    int[] none = []
+    int x = origin_x + floor(p.x)
+    int y = origin_y + floor(p.y)
+    int z = origin_z + floor(p.z)
+    if p.type == "chest" or p.type == "commandblock" do
+        return [x, y, z, x, y, z]
+    else if p.type == "door" and not (p.bound("width") or p.bound("height") or p.bound("depth")) do
+        int w = p.whole("width", 1)
+        int h = p.whole("height", 2)
+        int d = p.whole("depth", 1)
+        x = origin_x + floor(p.x - double(w) / 2 + 0.01)
+        z = origin_z + floor(p.z - double(d) / 2 + 0.01)
+        return [x, y, z, x + w - 1, y + h - 1, z + d - 1]
+    end
+    return none
+end
+
+# Components that were moved or deleted take what they had put in the world with them.
+private function tidy_up() returns void
+    string placed = ""
+    string drops = "{origin_x} {origin_y} {origin_z};"
+    for p in parts do
+        var b = own_blocks(p)
+        if b.length == 6 do
+            placed += "{b[0]} {b[1]} {b[2]} {b[3]} {b[4]} {b[5]};"
+        end
+        if p.type == "item" do
+            drops += "{p.id} {p.x} {p.y} {p.z} {json.stringify(p.props)};"
+        end
+    end
+    string before = flint.load_text("mm_placed")
+    if placed != before do
+        for box in before.split(";") do
+            if box != "" and not (box in placed.split(";")) do
+                var b = numbers(box)
+                if b[0] == b[3] and b[1] == b[4] and b[2] == b[5] do     # a chest's contents must not spill
+                    flint.run("setblock {b[0]} {b[1]} {b[2]} minecraft:air strict")
+                else do
+                    clear(b)
+                end
+            end
+        end
+        flint.save_text("mm_placed", placed)
+        flint.save_text("mm_built", "")          # blocks of the scene may have been under them
+    end
+    if drops != flint.load_text("mm_drops") do
+        flint.save_text("mm_drops", drops)
+        flint.save_int("mm_drop_turn", flint.load_int("mm_drop_turn") + 1)
+    end
+    drop_tag = "mm_d{flint.load_int("mm_drop_turn")}"
+end
+
 private function build(json.value scene) returns void
     string where = "{stamp} {origin_x} {origin_y} {origin_z}"
     if flint.load_text("mm_built") == where do
@@ -493,9 +572,7 @@ private function build(json.value scene) returns void
     for i in 0..<flint.load_int("mm_box_parts") do
         for box in flint.load_text("mm_boxes_{i}").split(";") do
             if box != "" do
-                var b = numbers(box)
-                var world = flint.overworld()
-                flint.fill(flint.place(world, b[0], b[1], b[2]), flint.place(world, b[3], b[4], b[5]), "air")
+                clear(numbers(box))
             end
         end
     end
@@ -527,11 +604,23 @@ private function build(json.value scene) returns void
     flint.save_text("mm_built", where)
 end
 
+# What an earlier run left, and items that lie about from before the scene was changed.
+private function sweep() returns void
+    flint.run("kill @e[tag=mm,tag=!{run_tag}]")
+    flint.run("kill @e[tag=mm_drop,tag=!{drop_tag}]")
+end
+
 function mm_ready() returns void
     if quiet do
         flint.run("gamerule send_command_feedback false")     # operators would see every command below
+        flint.run("gamerule command_block_output false")
     end
     flint.run("kill @e[tag=mm]")
+    # Creatures in places that load later are from an earlier run too: each run marks its own.
+    int turn = (flint.load_int("mm_run") + 1) % 1000000
+    flint.save_int("mm_run", turn)
+    run_tag = "mm_r{turn}"
+    sweep()
     living = {}
     mobs = {}
     for name, v in variables do
@@ -541,6 +630,7 @@ function mm_ready() returns void
     end
     inside = {}
     shown = {}
+    fresh = {}
     standing = {}
     playing = true
     for id, p in by_id do
@@ -615,7 +705,7 @@ private function arrive(Part p) returns void
                 trades += "{{buy:{{id:" + snbt(namespaced(word(t, "price"))) + ",count:{amount(t, "priceCount")}}}," +
                     "sell:{{id:" + snbt(namespaced(word(t, "item"))) + ",count:{amount(t, "count")}}},maxUses:9999}}"
             end
-            string data = "{{Tags:[\"mm\",\"mm_{p.id}\"],PersistenceRequired:1b,Rotation:[{p.yaw:.1f}f,0f]"
+            string data = "{{Tags:[\"mm\",\"{run_tag}\",\"mm_{p.id}\"],PersistenceRequired:1b,Rotation:[{p.yaw:.1f}f,0f]"
             if p.flag("still") do
                 data += ",NoAI:1b"
             end
@@ -639,7 +729,7 @@ private function arrive(Part p) returns void
             if p.number("every") > 0.0 do
                 repeating(p, "every", "drop")
             else if p.flag("onload") do
-                string kept = "mm_dropped_{p.id}_{stamp}"
+                string kept = "mm_dropped_{p.id}_{drop_tag}"
                 if not flint.load_bool(kept) do
                     flint.save_bool(kept, true)
                     act(p.id, "drop", here(p))
@@ -649,13 +739,21 @@ private function arrive(Part p) returns void
             flint.set_block(place_of(p), "{p.text("block", "chest")}[facing={facing(p.yaw)}]")
             act(p.id, "refill", here(p))
             repeating(p, "every", "refill")
+        case "commandblock" do
+            string kind = p.text("kind", "impulse")
+            string points = p.text("points", "ahead")
+            flint.set_block(place_of(p), "{"" if kind == "impulse" else kind + "_"}command_block[facing={points if points == "up" or points == "down" else facing(p.yaw)},conditional={"true" if p.flag("conditional") else "false"}]")
+            command_block(p, nearest(p), "auto:0b")      # one that is left from before starts again too
+            if p.text("power") == "always" do
+                command_block(p, now, "auto:1b")
+            end
         case "text" do
             if p.flag("onload") do
                 act(p.id, "show", here(p))
             end
         case "button" do
             string size = "width:{p.number("width", 1.0):.2f}f,height:{p.number("height", 1.0):.2f}f"
-            living[p.id] = creature(p, "interaction", "{{Tags:[\"mm\",\"mm_{p.id}\"],response:1b,{size}}}")
+            living[p.id] = creature(p, "interaction", "{{Tags:[\"mm\",\"{run_tag}\",\"mm_{p.id}\"],response:1b,{size}}}")
         case "runner" do
             string when_ = p.text("when", "load")
             if when_ == "load" do
@@ -751,6 +849,14 @@ private function act(string id, string action, Signal s) returns void
     end
 end
 
+# Writes a command block's command, as it is for whom the signal is about, and more of its data.
+private function command_block(Part p, Signal s, string data) returns void
+    now = s
+    string words = p.text("command").replace("\n", " ")
+    shown[p.id] = words
+    flint.run("data merge block {s_at(p)} {{Command:" + snbt(words) + "," + data + "}}")
+end
+
 private function text_look(Part p) returns string
     now = nearest(p)
     return p.text("text", "Hello")
@@ -775,7 +881,7 @@ private function perform(string id, Part p, string action, Signal s) returns voi
                 int r = p.whole("radius", 0)
                 var place = flint.offset(place_of(p), flint.random_int(-r, r), 0, flint.random_int(-r, r))
                 var m = flint.spawn(p.text("mob", "zombie"), place)
-                flint.run("execute positioned {flint.x(m):.3f} {flint.y(m):.3f} {flint.z(m):.3f} run data merge entity @e[type={flint.kind(m)},tag=!mm,sort=nearest,limit=1] {{Tags:[\"mm\",\"mm_{id}\"],PersistenceRequired:1b}}")
+                flint.run("execute positioned {flint.x(m):.3f} {flint.y(m):.3f} {flint.z(m):.3f} run data merge entity @e[type={flint.kind(m)},tag=!mm,sort=nearest,limit=1] {{Tags:[\"mm\",\"{run_tag}\",\"mm_{id}\"],PersistenceRequired:1b}}")
                 if p.text("title") != "" do
                     flint.set_name(m, p.text("title"))
                 end
@@ -791,11 +897,29 @@ private function perform(string id, Part p, string action, Signal s) returns voi
             fire(p, "spawned", s)
         case "item" do
             flint.drop(place_of(p), flint.stack(p.text("item", "diamond"), p.whole("count", 1)))
+            string mine = "execute positioned {at(p)} as @e[type=minecraft:item,tag=!mm_drop,distance=..2,sort=nearest,limit=1] run "
+            flint.run(mine + "tag @s add {drop_tag}")
+            flint.run(mine + "tag @s add mm_drop")
         case "chest" do
             int slot = 0
             for i in p.list("items") do
                 flint.run("item replace block {s_at(p)} container.{slot} with {namespaced(word(i, "item"))} {amount(i, "count")}")
                 slot += 1
+            end
+        case "commandblock" do
+            string kind = p.text("kind", "impulse")
+            if action == "stop" do
+                command_block(p, s, "auto:0b")
+            else if kind == "chain" do           # the game only runs these after another one
+                string words = p.text("command").replace("\n", " ").trim()
+                flint.run("execute positioned {s_at(p)} run " + (words.slice(1) if words.starts_with("/") else words))
+            else do
+                fresh[id] = true
+                command_block(p, s, "auto:0b")
+                command_block(p, s, "auto:1b")   # switched on, it runs in the next tick
+                if kind == "impulse" and p.text("power") != "always" do
+                    command_block(p, s, "auto:0b")
+                end
             end
         case "text" do
             flint.run("kill @e[type=minecraft:text_display,tag=mm_{id}]")
@@ -804,7 +928,7 @@ private function perform(string id, Part p, string action, Signal s) returns voi
                 string words = text_look(p)
                 shown[id] = words
                 double size = p.number("size", 1.0)
-                string data = "{{Tags:[\"mm\",\"mm_{id}\"],billboard:" + snbt("center" if p.flag("turns") else "fixed") +
+                string data = "{{Tags:[\"mm\",\"{run_tag}\",\"mm_{id}\"],billboard:" + snbt("center" if p.flag("turns") else "fixed") +
                     ",Rotation:[{p.yaw:.1f}f,0f],text:" + styled(words) + ",shadow:" + ("1b" if p.flag("shadow") else "0b") +
                     ",background:" + ("1073741824" if p.flag("background") else "0") +
                     ",transformation:{{translation:[0f,0f,0f],scale:[{size:.2f}f,{size:.2f}f,{size:.2f}f],left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f]}}}}"
@@ -980,6 +1104,17 @@ private function follow() returns void
                 shown[p.id] = words
                 flint.run("data merge entity @e[type=minecraft:text_display,tag=mm_{p.id},limit=1] {{text:" + styled(words) + "}}")
             end
+        else if p.type == "commandblock" and p.id in shown and p.bound("command") do
+            if p.id in fresh do                  # it has yet to run for the one who set it off
+                fresh.remove(p.id)
+                continue
+            end
+            now = nearest(p)
+            string words = p.text("command").replace("\n", " ")
+            if words != shown[p.id] do
+                shown[p.id] = words
+                flint.run("data merge block {s_at(p)} {{Command:" + snbt(words) + "}}")
+            end
         else if p.type == "bossbar" and (p.bound("text") or p.bound("filled") or p.bound("color")) do
             for who in everyone() do
                 if (p.id + "|" + flint.name(who)) in shown do
@@ -1074,6 +1209,11 @@ function mm_watch() returns void
         return
     end
     var all = everyone()
+    since_sweep += 1
+    if since_sweep >= 5 do
+        since_sweep = 0
+        sweep()
+    end
     follow()
     for who in all do                            # which marked block each stands on
         string under = "@{floor(flint.x(who)) - origin_x},{floor(flint.y(who) - 0.2) - origin_y},{floor(flint.z(who)) - origin_z}"

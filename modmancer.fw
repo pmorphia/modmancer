@@ -19,7 +19,7 @@ import .lib.mc
 import .lib.project
 import .lib.scene
 
-const string VERSION = "alpha-3"
+const string VERSION = "alpha-4"
 const int DEFAULT_PORT = 4757
 const string MINECRAFT = "26.4.1"
 
@@ -237,13 +237,16 @@ private function open_project(string path) returns void
 end
 
 # Starts a mod with `flint new`, so that it is an ordinary Flint project.
-private function new_project(string name, string directory) returns void
+private function new_project(string name, string directory, string world, string seed) returns void
     var id = regex.replace("[^a-z0-9_]+", name.lower().trim(), "_")
     if not regex.matches("[a-z][a-z0-9_]{{1,63}}", id) do
         throw ValueError("start the name with a letter, and use 2 or more letters or digits")
     end
     if host.flint == "" do
         throw ValueError("Flint is not installed: `pulley pull polymorphia.flint`")
+    end
+    if world != "flat" and not knows_worlds() do
+        throw ValueError("Other worlds than flat ones need a newer Flint: `pulley pull polymorphia.flint`")
     end
     var parent = directory if directory != "" else fs.cwd()
     if parent.starts_with("~") do
@@ -259,10 +262,21 @@ private function new_project(string name, string directory) returns void
     end
     open_project(fs.join(parent, id))
     project.change(host.root, "Jar", "name", name.trim())
-    var tests = fs.join(host.root, "tests.fw")
-    if fs.exists(tests) do                    # so that the tests see the scene, and what is made for it
-        fs.write(tests, fs.read(tests).replace("import flint\n", "import flint\nimport .modmancer_scene\n"))
+    # Flint's example has a ruby, its pictures, and recipes. A mod made here starts with nothing.
+    fs.remove_all(fs.join(host.root, "assets"))
+    fs.write(fs.join(host.root, id + ".fw"), "# {name.trim().replace("\n", " ")}: what you write by hand goes here.\nimport flint\n")
+    var recipes = fs.join(host.root, "recipes.cw")
+    fs.write(recipes, fs.read(recipes).split("\n# ")[0].trim() + "\n")
+    # The import lets the tests see the scene, and what is made for it.
+    fs.write(fs.join(host.root, "tests.fw"), "# `flint test` calls each function named test_... in a real server.\nimport flint\nimport .modmancer_scene\n")
+    if world != "flat" do                     # with a seed, so that a reset does not move the scene to other land
+        project.change(host.root, "World", "type", world)
+        project.change(host.root, "World", "seed", seed.trim() if seed.trim() != "" else string(int(time.now() * 1000.0) % 2000000000))
     end
+end
+
+private function knows_worlds() returns bool
+    return host.flint != "" and fs.read(fs.join(host.flint, "command.fw")).contains("flint.world.type")
 end
 
 # Makes a Flint project start through the scene. The author's main file stays as it is.
@@ -284,6 +298,9 @@ private function adopt_stage() returns void
     var stage = fs.read(fs.join(host.home, "template/modmancer/stage.fw"))
     if host.flint != "" and not fs.read(fs.join(host.flint, "flint.fw")).contains("function stop_spawns(") do
         stage = stage.replace("flint.stop_spawns(\"slime\")", "quiet = true")      # an older Flint
+    end
+    if not knows_worlds() do                  # and it only makes flat worlds
+        stage = stage.replace("flint.world_spawn(flint.overworld())", "flint.place(flint.overworld(), 0, 64, 0)")
     end
     write_file("modmancer/stage.fw", stage)
 end
@@ -561,6 +578,32 @@ private function stop(int id) returns void
     end
 end
 
+# Resets player and world: the next game starts in a new one.
+private function reset(int id) returns web.response
+    warm_guard.lock()
+    try
+        cool()
+        if id != 0 do
+            stop(id)
+        end
+        var game = fs.join(host.root, ".flint/client")
+        var world = fs.join(game, "saves/Development")
+        if not fs.exists(world) do
+            return reply("{{\"wiped\":false}}")
+        end
+        if fs.exists("/proc") do          # a game started elsewhere would write into the missing world
+            var look = os.run(["sh", "-c", "for p in /proc/[0-9]*; do [ \"$(readlink \"$p/cwd\" 2>/dev/null)\" = \"$1\" ] && echo \"$p\"; done; true", "sh", game])
+            if look.stdout.trim() != "" do
+                return failure("The game is still open somewhere else. Close it first, then reset", 409)
+            end
+        end
+        fs.remove_all(world)
+        return reply("{{\"wiped\":true}}")
+    finally
+        warm_guard.unlock()
+    end
+end
+
 function stop_all() returns void
     for id in jobs do
         stop(id)
@@ -578,7 +621,7 @@ private function info() returns string
     end
     var version = MINECRAFT if host.root == "" else project.setting(host.root, "Flint", "minecraft", MINECRAFT)
     return "{{\"version\":" + json.encode(VERSION) + ",\"settings\":" + json.stringify(settings()) + ",\"recent\":" + json.encode(recent()) +
-        ",\"minecraft\":" + json.encode(version) + ",\"assets\":{mc.ready(version)},\"flint\":" + json.encode(host.flint) +
+        ",\"minecraft\":" + json.encode(version) + ",\"assets\":{mc.ready(version)},\"worlds\":{knows_worlds()},\"flint\":" + json.encode(host.flint) +
         ",\"compiler\":" + json.encode(host.compiler) + ",\"makesJars\":{makes_jars(host.compiler)},\"cwd\":" + json.encode(fs.cwd()) +
         ",\"project\":" + (details() if host.root != "" else "null") + "}}"
 end
@@ -597,7 +640,7 @@ private function handle(string method, json.value body) returns web.response
             open_project(path)
             return reply(info())
         case "project/new" do
-            new_project(text_of(body, "name"), text_of(body, "directory"))
+            new_project(text_of(body, "name"), text_of(body, "directory"), text_of(body, "world", "flat"), text_of(body, "seed"))
             return reply(info())
         case "project/listing" do
             return reply("{{" + listing() + "}}")
@@ -653,6 +696,8 @@ private function handle(string method, json.value body) returns web.response
             return show_warm()
         case "run/poll" do
             return poll(int_of(body, "id"), int_of(body, "offset"))
+        case "run/reset" do
+            return reset(int_of(body, "id"))
         case "run/stop" do
             stop(int_of(body, "id"))
         else do
@@ -817,6 +862,60 @@ private function free_port() returns int
     return port
 end
 
+const int STUCK = 75        # the window has stopped showing new pictures
+const int NO_WINDOW = 69
+
+# The window is a process of its own: WebKit reads how it should draw from the environment, once.
+private function show(string flywheel, string address, bool safe) returns int
+    var p = os.process([flywheel, fs.join(host.home, "cli.fw"), "--", "view"])
+    p.env["MODMANCER_ADDRESS"] = address
+    p.env["MODMANCER_PARENT"] = string(os.pid())
+    map<string, string> ways = {"FLYWHEEL_FULL_RATE": "1"}       # also in the power-saver profile
+    if safe do
+        # A timer instead of the refresh of the monitor, and pictures handed over the plain way.
+        ways["WEBKIT_FORCE_VBLANK_TIMER"] = "1"
+        ways["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
+    end
+    for name, value in ways do
+        if os.env(name) == "" do
+            p.env[name] = value
+        end
+    end
+    p.capture = false
+    return p.run().status
+end
+
+private function view() returns int
+    var address = os.env("MODMANCER_ADDRESS")
+    if address == "" or os.env("MODMANCER_PARENT") == "" do
+        print USAGE
+        return 2
+    end
+    int status = 0
+    spawn watch(int(os.env("MODMANCER_PARENT")))
+    try
+        var view = desktop.window("Modmancer", 1480, 920)
+        view.bind("modmancer_stuck", function(string value) returns string
+            status = STUCK
+            desktop.quit()
+            return ""
+        end)
+        view.load(<html>
+            <head><title>Modmancer</title></head>
+            <body style="margin:0;background:#0b0f10">
+            </body>
+        </html>)
+        # The editor becomes the page of the window itself: WebKit draws frames inside a page of
+        # another origin only 30 times a second until they are clicked.
+        view.eval("if (location.protocol !== 'http:') location.replace(" + json.encode(address) + ")")
+        view.run()
+    catch DesktopError e
+        warn("modmancer: no desktop window is available here ({e.message})")
+        return NO_WINDOW
+    end
+    return status
+end
+
 # The editor in a desktop window, with its host in a second process.
 function window(string root, bool fall_back) returns int
     host.home = find_home()
@@ -854,24 +953,21 @@ function window(string root, bool fall_back) returns int
         return 1
     end
     int status = 0
+    var kept = settings()
+    bool safe = json.has(kept, "drawing") and json.kind(kept["drawing"]) == "string" and json.as_string(kept["drawing"]) == "safe"
     try
-        var view = desktop.window("Modmancer", 1480, 920)
-        view.load(<html>
-            <head><title>Modmancer</title></head>
-            <body style="margin:0;background:#14191c;overflow:hidden">
-                <iframe src={address} allow="clipboard-read; clipboard-write; fullscreen; pointer-lock; autoplay" style="border:0;position:fixed;inset:0;width:100vw;height:100vh"></iframe>
-            </body>
-        </html>)
-        view.run()
-    catch DesktopError e
-        if not fall_back do
-            warn("modmancer: " + e.message)
-            status = 1
-        else do
-            print "No desktop window is available here ({e.message})."
+        while true do
+            status = show(command[0], address, safe)
+            if status != STUCK or safe do
+                break
+            end
+            safe = true
+        end
+        if status == NO_WINDOW and fall_back do
             print "Modmancer is running at {address}"
             open_browser(address)
             os.wait(child)
+            status = 0
         end
     finally
         if os.alive(child) do
@@ -903,7 +999,7 @@ function main(string[] args) returns int
         else if a in ["-v", "--version", "version"] do
             print "modmancer " + VERSION
             return 0
-        else if a in ["serve", "desktop"] and command == "" do
+        else if a in ["serve", "desktop", "view"] and command == "" do
             command = a
         else if a == "--no-open" do
             open = false
@@ -920,6 +1016,9 @@ function main(string[] args) returns int
             root = a
         end
         i += 1
+    end
+    if command == "view" do
+        os.exit(view())          # the watch on the parent goes on otherwise
     end
     if root == "" and fs.exists("jar.cw") do
         root = fs.cwd()

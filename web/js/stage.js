@@ -77,7 +77,12 @@ async function dress(view) {
     if (who) { add(who); view.height = who.userData.height + 0.15; view.creature = who; }
     else { view.creature = null; add(new THREE.Mesh(plate, plateMaterial), 0.05); await token(mc.pack.items[kind + "_spawn_egg"] ? kind + "_spawn_egg" : "zombie_spawn_egg"); }
   } else if (c.type === "item") { await token(p.item || "barrier", 0.45, 0.5); view.height = 0.95; }
-  else if (c.type === "chest") { const m = new THREE.Mesh(mc.geometryOf(mc.defaultState(p.block).replace(/facing=\w+/, "facing=" + (p.block === "barrel" ? "up" : "south"))), mc.solid); m.castShadow = true; add(m, 0.5); view.height = 1.05; }
+  else if (c.type === "chest") { const m = new THREE.Mesh(mc.geometryOf(mc.formatState(p.block, { facing: p.block === "barrel" ? "up" : "south" })), mc.solid); m.castShadow = true; add(m, 0.5); view.height = 1.05; }
+  else if (c.type === "commandblock") {
+    const kind = { impulse: "", repeating: "repeating_", chain: "chain_" }[p.kind] ?? "", facing = p.points === "up" || p.points === "down" ? p.points : "south";
+    const m = new THREE.Mesh(mc.geometryOf(mc.formatState(kind + "command_block", { conditional: String(!!p.conditional), facing })), mc.solid);
+    m.castShadow = true; add(m, 0.5); view.height = 1.05;
+  }
   else if (c.type === "text") {
     const picture = textPicture(p.text || " ", p.background), t = new THREE.CanvasTexture(picture);
     Object.assign(t, { colorSpace: THREE.SRGBColorSpace, magFilter: THREE.NearestFilter });
@@ -215,9 +220,11 @@ export function castComponents(caster) {
   return hits[0] ? { id: hits[0].object.userData.id, distance: hits[0].distance } : null;
 }
 
-// Moves a label, and leaves the page alone when it is where it was.
+// Moves a label, and leaves the page alone when it is where it was. On whole pixels, and each on a
+// layer of its own (app.css): WebKit leaves lines behind from text that moves by parts of a pixel.
 function label(e, show, s, up) {
-  const to = show ? `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, ${up})` : "";
+  if (show && e.words_ !== e.textContent) { e.words_ = e.textContent; e.style.display = ""; e.at_ = null; e.size_ = [e.offsetWidth, e.offsetHeight]; }
+  const to = show ? `translate(${Math.round(s.x - e.size_[0] / 2)}px, ${Math.round(s.y - e.size_[1] * up)}px)` : "";
   if (e.at_ === to) return;
   if (!to !== !e.at_ || e.at_ === undefined) e.style.display = show ? "" : "none";
   if (to) e.style.transform = to;
@@ -244,14 +251,14 @@ W.eachFrame((dt, time) => {
     at.set(x, y + v.height + 0.3, z);
     const far = at.distanceTo(W.camera.position), s = W.toScreen(at);
     const show = !s.behind && (on_ || hovered === id || (app.settings.names !== false && far < 16));
-    label(v.label, show, s, "-100%");
+    label(v.label, show, s, 1);
     if (show && v.lit !== on_) { v.lit = on_; v.label.classList.toggle("on", on_); }
   }
   for (const w of wires) {
     w.mesh.material.uniforms.time.value = time;
     if (w.scroll) w.scroll.rotation.y = time;
     const near = selected.has(w.link.from) || selected.has(w.link.to) || lit.has(w.link.from) || lit.has(w.link.to), s = W.toScreen(w.middle);
-    label(w.label, near && !s.behind, s, "-50%");
+    label(w.label, near && !s.behind, s, 0.5);
   }
   if (loose) loose.material.uniforms.time.value = time;
   outline.edges(list);

@@ -13,42 +13,46 @@ export const current = () => THEMES[document.documentElement.dataset.theme];
 const TILE = 56;
 let turning = false;
 
-export function setTheme(name, x = innerWidth / 2, y = 0, save = true) {
+// Tiles that spread over the whole window from a point (cover), or go away from it (uncover). Drawn
+// on a canvas a quarter of the window's size: clipping the page itself is far too slow in WebKit.
+export function tiles(color, x, y, cover, ms) {
+  const scale = 4, c = h("canvas", { width: Math.ceil(innerWidth / scale), height: Math.ceil(innerHeight / scale), "aria-hidden": "true" });
+  Object.assign(c.style, { position: "fixed", left: 0, top: 0, width: c.width * scale + "px", height: c.height * scale + "px", zIndex: 101, imageRendering: "pixelated", pointerEvents: "none" });
+  const g = c.getContext("2d"), T = TILE / scale, reach = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y)), all = [];
+  for (let ty = 0; ty < c.height; ty += T) for (let tx = 0; tx < c.width; tx += T) all.push([tx, ty, Math.hypot((tx + T / 2) * scale - x, (ty + T / 2) * scale - y) / reach * 0.68 + Math.random() * 0.1]);
+  const paint = (t) => {
+    g.clearRect(0, 0, c.width, c.height); g.fillStyle = color;
+    for (const [tx, ty, start] of all) {
+      let k = Math.min(1, Math.max(0, (t - start) / 0.22));
+      k = cover ? 1 - (1 - k) ** 3 : 1 - k * k;
+      const s = Math.round(T * k); if (s) g.fillRect(tx + ((T - s) >> 1), ty + ((T - s) >> 1), s, s);
+    }
+  };
+  paint(0); document.body.append(c);
+  return { gone: () => c.remove(), done: new Promise((done) => {
+    let begin = 0;
+    requestAnimationFrame(function step(now) { begin ||= now; const t = Math.min(1, (now - begin) / ms); paint(t); if (t < 1) requestAnimationFrame(step); else done(); });
+    setTimeout(done, ms + 600);              // no frames, no waiting: the page may be out of sight
+  }) };
+}
+
+export async function setTheme(name, x = innerWidth / 2, y = 0, save = true) {
   const root = document.documentElement;
   if (turning || root.dataset.theme === name) return;
   const change = () => { root.dataset.theme = name; mark(); emit("theme", name); };
   if (save) { setSetting("theme", name); blip(name); emit("ripple"); }
-  if (!save || calm() || !document.startViewTransition) return change();
+  if (!save || calm()) return change();
   turning = true;
-  const columns = Math.ceil(innerWidth / TILE), rows = Math.ceil(innerHeight / TILE);
-  const reach = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
-  const tiles = [];
-  for (let r = 0; r < rows; r++) for (let c = 0; c < columns; c++) {
-    const cx = (c + 0.5) * TILE, cy = (r + 0.5) * TILE;
-    tiles.push([cx, cy, Math.hypot(cx - x, cy - y) / reach * 0.72 + Math.random() * 0.1]);
-  }
-  const shape = (t) => {
-    let path = "";
-    for (const [cx, cy, start] of tiles) {
-      const k = Math.min(1, Math.max(0, (t - start) / 0.18));
-      if (!k) continue;
-      const s = (TILE / 2 + 0.6) * (1 - (1 - k) ** 3);
-      path += `M${(cx - s).toFixed(1)} ${(cy - s).toFixed(1)}h${(s * 2).toFixed(1)}v${(s * 2).toFixed(1)}h-${(s * 2).toFixed(1)}z`;
-    }
-    return `path("${path || "M0 0"}")`;
-  };
-  root.style.setProperty("--tiles", shape(0));
-  const transition = document.startViewTransition(change);
-  transition.ready.then(() => {
-    const start = performance.now();
-    const step = (now) => {
-      const t = Math.min(1, (now - start) / 950);
-      root.style.setProperty("--tiles", shape(t));
-      if (t < 1 && turning) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  }).catch(() => {});
-  transition.finished.finally(() => { turning = false; root.style.removeProperty("--tiles"); });
+  // The color of the new theme, asked from an element that already has it.
+  const probe = h("i", { "data-theme": name, hidden: true }); document.body.append(probe);
+  const color = getComputedStyle(probe).getPropertyValue("--bg").trim(); probe.remove();
+  const over = tiles(color, x, y, true, 430);
+  await over.done;
+  change();
+  await new Promise((d) => setTimeout(d, 40));       // the page is drawn anew under the tiles
+  const away = tiles(color, x, y, false, 520); over.gone();
+  await away.done;
+  away.gone(); turning = false;
 }
 
 let needle, roll = () => {}, rolling = false;

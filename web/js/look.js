@@ -1,7 +1,7 @@
 // What makes the editor easier to look at: lines around blocks, contrast, sizes, colors, light, and
 // less movement. The same controls are behind the eye at the top, where the scene stays in view,
 // and on the Mod page.
-import { app, $, h, on, emit, setSetting, popover, blip } from "./util.js";
+import { app, $, h, on, emit, setSetting, popover, blip, toast } from "./util.js";
 
 const root = document.documentElement, wants = matchMedia("(prefers-contrast: more)");
 const MARKS = { "": "Like the theme", "#ffffff": "White", "#ffe100": "Yellow", "#00e5ff": "Cyan", "#ff4fd8": "Pink", "#111111": "Black" };
@@ -45,7 +45,8 @@ export function looks() {
     slide("Text size", "text", 1, 0.9, 1.5, 0.05, percent),
     check("More contrast", root.classList.contains("contrast"), (v) => keep("contrast", v)),
     check("Plain letters", !!s.plain, (v) => keep("plain", v)),
-    check("Less movement", s.motion === "calm", (v) => keep("motion", v ? "calm" : "full")));
+    check("Less movement", s.motion === "calm", (v) => keep("motion", v ? "calm" : "full")),
+    window.modmancer_stuck && check("Safe drawing", s.drawing === "safe", (v) => { setSetting("drawing", v ? "safe" : ""); toast("Used from the next start of Modmancer"); }));
 }
 export function openLooks() {
   const r = $("#look").getBoundingClientRect();

@@ -202,7 +202,7 @@ function draw(keep) {
       h("footer", h("button.ghost", { title: "Look closely (F)", onclick: E.focusSelection }, icon("eye")), h("button.ghost", { title: "Duplicate (Ctrl+D)", onclick: () => E.duplicate() }, icon("copy")), c.type === "sound" && h("button.ghost", { title: "Listen", onclick: () => hear(c.props.sound) }, icon("play")), h("button.ghost.danger", { title: "Delete", onclick: E.remove }, icon("trash"), "Delete")));
     for (const n of [...box.childNodes]) if (n.nodeType === 3) n.remove();
   }
-  if (fresh) { box.scrollTop = 0; animate(box, [{ transform: "translateX(-24px) rotateY(14deg)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 420 }); } else box.scrollTop = scroll;
+  if (fresh) { box.scrollTop = 0; animate(box, [{ transform: "translateX(-24px)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 420 }); } else box.scrollTop = scroll;
 }
 on("selection", () => draw());
 on("scene", () => { if (!box.contains(document.activeElement) || document.activeElement.type === "checkbox") draw(true); });

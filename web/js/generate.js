@@ -18,6 +18,27 @@ export const EVENTS = {
 };
 export const SIGNATURES = { full: ["the player and place", [["player", "Player"], ["x", "int"], ["y", "int"], ["z", "int"]]], player: ["the player", [["player", "Player"]]], place: ["the place", [["x", "int"], ["y", "int"], ["z", "int"]]], none: ["nothing", []], each: ["each creature", [["entity", "Entity"], ["data", "string"]]], menu: ["a menu's player", [["player", "Player"], ["data", "string"]]] };
 export const ARGS = { player: ["the player", "Player"], entity: ["the creature", "Entity"], place: ["the place", "Place"], block: ["the block's id", "string"], message: ["the message", "string"], stack: ["the item in hand", "Stack"], amount: ["the damage", "double"], cause: ["the cause", "string"], world: ["the world", "World"], x: ["x", "int"], y: ["y", "int"], z: ["z", "int"], data: ["the data", "string"] };
+// What a function can get, as people choose it, and the type that is in Flywheel.
+export const KINDS = {
+  player: ["a player", "Player"], entity: ["a creature", "Entity"], place: ["a place", "Place"], number: ["a number", "double"], whole: ["a whole number", "int"], text: ["a text", "string"], yes: ["yes or no", "bool"],
+  item: ["a kind of item", "string"], block: ["a kind of block", "string"], mob: ["a kind of creature", "string"], stack: ["an item with its count", "Stack"], effect: ["an effect", "string"], sound: ["a sound", "string"], particle: ["a particle", "string"], world: ["a world", "World"],
+};
+export const kindOf = (type) => Object.keys(KINDS).find((k) => KINDS[k][1] === type) || "text";
+export const labelOf = (name, type) => ARGS[name] && (!type || ARGS[name][1] === type) ? ARGS[name][0] : name.replace(/_/g, " ");
+// What a block tells the blocks inside it: pairs of a name and a type.
+export function ownArgs(b) {
+  const F = (n) => b.getFieldValue(n);
+  switch (b.type) {
+    case "m_event": return EVENTS[F("E")]?.[1] || [];
+    case "m_function": return (b.params_ || []).map((p) => [p.n, KINDS[p.k]?.[1] || "string"]);
+    case "m_value": return F("S") === "player" ? [["player", "Player"]] : [];
+    case "m_command": return [["player", "Player"], ...commandArgs(F("U") || "").filter(([a]) => a !== "player")];
+    case "m_key": case "m_each_player": return [["player", "Player"]];
+    case "m_used": return [["player", "Player"], ["stack", "Stack"]];
+    case "m_count": return [[F("NAME"), "int"]];
+  }
+  return [];
+}
 const COMMAND_TYPES = { int: "int", number: "double", bool: "bool", word: "string", text: "string", player: "Player", entity: "Entity", item: "Stack", block: "string", place: "Place" };
 export const commandArgs = (usage) => [...usage.matchAll(/[<[](\w+):(\w+)[>\]]/g)].map((m) => [m[1], COMMAND_TYPES[m[2]] || "string"]);
 const typeName = (t) => /^[A-Z]/.test(t) ? "flint." + t : t;
@@ -30,9 +51,11 @@ export function generate(workspace, script, api, globals = []) {
   const problem = (block, text) => problems.push({ id: block.id, text });
   const variable = (id) => {
     const v = workspace.getVariableMap().getVariableById(id);
-    if (!names.has(id)) { let n = identifier(v.getName()), i = 2; while ([...names.values()].some((o) => o.name === n)) n = `${identifier(v.getName())}_${i++}`; names.set(id, { name: n, type: { Number: "double", String: "string", Boolean: "bool" }[v.getType()] || "double" }); }
+    if (!names.has(id)) { let n = identifier(v.getName()), i = 2; while ([...names.values()].some((o) => o.name === n)) n = `${identifier(v.getName())}_${i++}`; names.set(id, { name: n, type: { Number: "double", String: "string", Boolean: "bool", Player: "Player", Place: "Place" }[v.getType()] || "double" }); }
     return names.get(id);
   };
+
+  const inputOf = (b, n) => { const i = b.getInput(n) && b.getInputTargetBlock(n); return i && i.type !== "m_auto" ? i : null; };
 
   function fit(v, want, block) {
     if (v.t === want || want === "any" || (want === "Entity" && v.t === "Player")) return v.c;
@@ -70,7 +93,7 @@ export function generate(workspace, script, api, globals = []) {
     for (let i = 1; i < pieces.length; i += 2) {
       const n = pieces[i], mine = [...names.values()].find((v) => v.name === identifier(n)), global = globals.find((g) => g.name === n);
       const own = tops.find((t) => t.type === "m_value" && t.getFieldValue("NAME") === n && (t.getFieldValue("S") !== "player" || ctx.args.player));
-      const v = ctx.args[n] || (global && (!global.each || ctx.args.player) ? (({ read: c, t }) => ({ c, t }))(shared(block, n, ctx)) : mine ? { c: mine.name, t: mine.type } : own ? { c: `${n}(${own.getFieldValue("S") === "player" ? ctx.args.player.c : ""})`, t: "any" } : n === "players" ? { c: "flint.player_count()", t: "int" } : null);
+      const v = ctx.args[n] || (global && (!global.each || ctx.args.player) ? (({ read: c, t }) => ({ c, t }))(shared(block, n, ctx)) : mine ? recall(mine, ctx) : own ? { c: `${n}(${own.getFieldValue("S") === "player" ? ctx.args.player.c : ""})`, t: "any" } : n === "players" ? { c: "flint.player_count()", t: "int" } : null);
       if (!v) { plain_ += `{${n}}` + pieces[i + 1]; continue; }
       if (plain_) out.push(literal(plain_));
       out.push(v.t === "string" ? v.c : v.t === "any" ? `string(${v.c})` : fit(v, "string", block));
@@ -82,7 +105,7 @@ export function generate(workspace, script, api, globals = []) {
   }
   // The value in an input, or what is meant when it is empty.
   function value(block, input, want, ctx) {
-    const inner = block.getInputTargetBlock(input);
+    const inner = inputOf(block, input);
     if (inner) return fit(expr(inner, ctx), want, inner);
     const { player, place, entity } = ctx.args;
     if (want === "Player" && player) return player.c;
@@ -99,14 +122,30 @@ export function generate(workspace, script, api, globals = []) {
   }
 
   function call(block, f, ctx) {
-    if (f.name === "remove" && !block.getInputTargetBlock("entity") && !ctx.args.entity) problem(block, "Say which creature to remove; players cannot be removed");
+    if (f.name === "remove" && !inputOf(block, "entity") && !ctx.args.entity) problem(block, "Say which creature to remove; players cannot be removed");
     const given = f.params.map((p) => {
-      if (p.handler) { const n = block.getFieldValue(p.name); if (!n) problem(block, "Choose a function"); return literal(n || ""); }
+      if (p.handler) {
+        const n = block.getFieldValue(p.name), target_ = tops.find((t) => t.type === "m_function" && t.getFieldValue("NAME") === n), first = f.name === "each_near" ? "Entity" : "Player";
+        if (!n) problem(block, "Choose a function");
+        else if (target_ && ownArgs(target_).map((a) => a[1]).join() !== first + ",string") problem(block, `${n} must get ${first === "Player" ? "a player" : "a creature"} and then a text, to be called from here`);
+        return literal(n || "");
+      }
       if (p.choices) return literal(block.getFieldValue(p.name));
       return value(block, p.name, p.type, ctx);
     });
     return { c: `flint.${f.name}(${given.join(", ")})`, t: f.returns };
   }
+
+  // The game says minecraft:stone where a picked block says stone.
+  const full = (b, v) => b.type === "m_pick" && !b.getFieldValue("V").includes(":") && b.getFieldValue("K") !== "sound" ? { c: literal("minecraft:" + b.getFieldValue("V")), t: "string" } : v;
+  const bothNumbers = (b, ctx) => { const v = ["A", "B"].map((n) => inputOf(b, n)).map((i) => i ? expr(i, ctx) : { c: "0", t: "int" }), t = v.every((x) => x.t === "int") ? "int" : "double"; return { v: v.map((x) => fit(x, t, b)), t }; };
+  const wide = (c, i) => i ? full(i, { c }).c : c;
+  // Where a remembered player or place is not known yet, the one at hand is meant.
+  const recall = (v, ctx) => {
+    if (v.type === "Player") { const p = ctx.args.player?.c || "flint.player_at(0)"; return { c: `(flint.player(${v.name}) if flint.is_online(${v.name}) else ${p})`, t: "Player" }; }
+    if (v.type === "Place") return { c: `(${v.name} otherwise ${ctx.args.player ? `flint.place_of(${ctx.args.player.c})` : "flint.surface(flint.place(flint.overworld(), 0, 64, 0))"})`, t: "Place" };
+    return { c: v.name, t: v.type };
+  };
 
   function expr(b, ctx) {
     const F = (n) => b.getFieldValue(n), V = (n, t) => value(b, n, t, ctx);
@@ -123,14 +162,14 @@ export function generate(workspace, script, api, globals = []) {
       }
       case "m_command_arg": { const found = ctx.args[F("A")]; if (!found) problem(b, `The command has no part called ${F("A")}`); return found || { c: '""', t: "string" }; }
       case "m_math": {
-        const op = F("O"), sides = ["A", "B"].map((n) => b.getInputTargetBlock(n)).map((i) => i ? expr(i, ctx) : { c: "0", t: "int" }), whole = sides.every((s) => s.t === "int") && op !== "/";
+        const op = F("O"), sides = ["A", "B"].map((n) => inputOf(b, n)).map((i) => i ? expr(i, ctx) : { c: "0", t: "int" }), whole = sides.every((s) => s.t === "int") && op !== "/";
         const [x, y] = sides.map((s) => fit(s, whole ? "int" : "double", b));
         if (op === "%" && y === "0") problem(b, "Dividing by 0 stops the script");
         return { c: `(${x} ${op} ${y})`, t: whole ? "int" : "double" };
       }
       case "m_round": return { c: `int(${V("A", "double")} + 0.5)`, t: "int" };
       case "m_compare": {
-        const op = F("O"), [x, y] = ["A", "B"].map((n) => b.getInputTargetBlock(n)).map((i) => i ? expr(i, ctx) : { c: "0", t: "int" });
+        const op = F("O"), [x, y] = ["A", "B"].map((n) => inputOf(b, n)).map((i) => i ? full(i, expr(i, ctx)) : { c: "0", t: "int" });
         const number = (v) => v.t === "int" || v.t === "double", type = x.t === y.t ? x.t : number(x) && number(y) ? "double" : "string";
         if (["Player", "Entity"].includes(type)) return { c: `${op === "!=" ? "not " : ""}flint.same(${x.c}, ${y.c})`, t: "bool" };
         if (/[<>]/.test(op) && (type === "bool" || /^[A-Z]/.test(type))) problem(b, "Only numbers can be larger or smaller");
@@ -139,10 +178,18 @@ export function generate(workspace, script, api, globals = []) {
       case "m_logic": return { c: `(${V("A", "bool")} ${F("O")} ${V("B", "bool")})`, t: "bool" };
       case "m_not": return { c: `(not (${V("A", "bool")}))`, t: "bool" };
       case "m_join": return { c: `(${V("A", "string")} + ${V("B", "string")})`, t: "string" };
-      case "m_get_number": case "m_get_text": case "m_get_bool": { const v = variable(F("V")); return { c: v.name, t: v.type }; }
+      case "m_get_number": case "m_get_text": case "m_get_bool": case "m_get_player": case "m_get_place": return recall(variable(F("V")), ctx);
+      case "m_larger": { const { v, t } = bothNumbers(b, ctx); return { c: `(${v[0]} if ${v[0]} ${F("O")} ${v[1]} else ${v[1]})`, t }; }
+      case "m_between": { const x = V("N", "double"); return { c: `(${x} >= ${V("A", "double")} and ${x} <= ${V("B", "double")})`, t: "bool" }; }
+      case "m_length": return { c: `${V("A", "string")}.length`, t: "int" };
+      case "m_contains": return { c: `${V("A", "string")}.contains(${V("B", "string")})`, t: "bool" };
+      case "m_case": return { c: `${V("A", "string")}.${F("O")}()`, t: "string" };
+      case "m_holds": return { c: `(flint.item_id(flint.held(${V("P", "Player")})) == ${wide(V("I", "string"), inputOf(b, "I"))})`, t: "bool" };
+      case "m_is_kind": return { c: `(flint.kind(${V("E", "Entity")}) == ${wide(V("I", "string"), inputOf(b, "I"))})`, t: "bool" };
+      case "m_auto": return { c: '""', t: "string" };
       case "m_var": { const v = shared(b, F("V"), ctx); return v ? { c: v.read, t: v.t } : { c: "0", t: "int" }; }
       case "m_choose": {
-        const [x, y] = ["A", "B"].map((n) => b.getInputTargetBlock(n)).map((i) => i ? expr(i, ctx) : { c: '""', t: "string" }), number = (v) => v.t === "int" || v.t === "double", t = x.t === y.t ? x.t : number(x) && number(y) ? "double" : "string";
+        const [x, y] = ["A", "B"].map((n) => inputOf(b, n)).map((i) => i ? expr(i, ctx) : { c: '""', t: "string" }), number = (v) => v.t === "int" || v.t === "double", t = x.t === y.t ? x.t : number(x) && number(y) ? "double" : "string";
         return { c: `(${fit(x, t, b)} if ${V("C", "bool")} else ${fit(y, t, b)})`, t };
       }
       case "m_saved": return { c: `flint.load_number(${savedName(b, ctx)})`, t: "double" };
@@ -160,36 +207,53 @@ export function generate(workspace, script, api, globals = []) {
       switch (b.type) {
         case "m_if": out.push(`${pad}if ${V("C", "bool")} do`, ...inside("DO"), `${pad}end`); break;
         case "m_if_else": out.push(`${pad}if ${V("C", "bool")} do`, ...inside("DO"), `${pad}else do`, ...inside("ELSE"), `${pad}end`); break;
-        case "m_repeat": out.push(`${pad}for step_${++count} in 0..<${V("N", "int")} do`, ...inside("DO"), `${pad}end`); break;
+        case "m_repeat": out.push(`${pad}for step_${++count} in 0..<${V("N", "int")} do`, ...inside("DO", { ...ctx, loop: true }), `${pad}end`); break;
+        case "m_count": { const n = `${F("NAME")}_${++count}`; out.push(`${pad}for ${n} in ${V("A", "int")}..${V("B", "int")} do`, ...inside("DO", { ...ctx, loop: true, args: { ...ctx.args, [F("NAME")]: { c: n, t: "int" } } }), `${pad}end`); break; }
+        case "m_while": out.push(`${pad}for step_${++count} in 0..<1000 do`, `${pad}    if not (${V("C", "bool")}) do`, `${pad}        break`, `${pad}    end`, ...inside("DO", { ...ctx, loop: true }), `${pad}end`); break;
+        case "m_break": if (!ctx.loop) problem(b, "There is no loop to leave here"); else out.push(`${pad}break`); break;
+        case "m_stop": if (ctx.gives) problem(b, "A value has to say what it is, so it cannot stop early"); else out.push(ctx.cancel ? `${pad}return true` : `${pad}return`); break;
         case "m_each_player": {
           const n = ++count;
-          out.push(`${pad}for index_${n} in 0..<flint.player_count() do`, `${pad}    var player_${n} = flint.player_at(index_${n})`, ...inside("DO", { ...ctx, args: { ...ctx.args, player: { c: `player_${n}`, t: "Player" } } }), `${pad}end`);
+          out.push(`${pad}for index_${n} in 0..<flint.player_count() do`, `${pad}    var player_${n} = flint.player_at(index_${n})`, ...inside("DO", { ...ctx, loop: true, args: { ...ctx.args, player: { c: `player_${n}`, t: "Player" } } }), `${pad}end`);
           break;
         }
         case "m_wait": {                    // the rest becomes a function that is called later
           const name = `${script}_later_${++count}`, pack = [], open = [], args = {}, lost = [];
           let at = 0;
           for (const [key, v] of Object.entries(ctx.args)) {
-            if (v.t === "Player") { pack.push(`flint.name(${v.c})`); open.push(`    if not flint.is_online(cut[${at}]) do`, "        return", "    end", `    var ${key} = flint.player(cut[${at}])`); at++; }
-            else if (v.t === "string") { pack.push(`${v.c}.replace("|", "/")`); open.push(`    var ${key} = cut[${at++}]`); }
-            else if (["int", "double", "bool"].includes(v.t)) { pack.push(`string(${v.c})`); open.push(`    var ${key} = ${v.t}(cut[${at++}])`); }
-            else if (v.t === "Place") { pack.push(`flint.world_id(flint.place_world(${v.c}))`, ...["x", "y", "z"].map((a) => `string(flint.place_${a}(${v.c}))`)); open.push(`    var ${key} = flint.place(flint.world_named(cut[${at}]), int(cut[${at + 1}]), int(cut[${at + 2}]), int(cut[${at + 3}]))`); at += 4; }
+            if (v.t === "Player") { pack.push(`flint.name(${v.c})`); open.push(`    if not flint.is_online(mm_cut[${at}]) do`, "        return", "    end", `    var ${key} = flint.player(mm_cut[${at}])`); at++; }
+            else if (v.t === "string") { pack.push(`${v.c}.replace("|", "/")`); open.push(`    var ${key} = mm_cut[${at++}]`); }
+            else if (["int", "double", "bool"].includes(v.t)) { pack.push(`string(${v.c})`); open.push(`    var ${key} = ${v.t}(mm_cut[${at++}])`); }
+            else if (v.t === "Place") { pack.push(`flint.world_id(flint.place_world(${v.c}))`, ...["x", "y", "z"].map((a) => `string(flint.place_${a}(${v.c}))`)); open.push(`    var ${key} = flint.place(flint.world_named(mm_cut[${at}]), int(mm_cut[${at + 1}]), int(mm_cut[${at + 2}]), int(mm_cut[${at + 3}]))`); at += 4; }
             else { lost.push(key); continue; }
             args[key] = { c: key, t: v.t };
           }
           out.push(`${pad}flint.after(${V("S", "double")}, "${name}", ${pack.join(' + "|" + ') || '""'})`);
-          functions.push([`function ${name}(string data) returns void`, ...(at ? ['    var cut = data.split("|")'] : []), ...open, ...body(b.getInputTargetBlock("DO"), { args, lost, what: "what was before" }, 1), "end"]);
+          functions.push([`function ${name}(string mm_packed) returns void`, ...(at ? ['    var mm_cut = mm_packed.split("|")'] : []), ...open, ...body(b.getInputTargetBlock("DO"), { args, lost, what: "what was before" }, 1), "end"]);
           break;
         }
         case "m_cancel": if (!ctx.cancel) problem(b, `${ctx.what} cannot be stopped`); else out.push(`${pad}return false`); break;
-        case "m_set_number": case "m_set_text": case "m_set_bool": { const v = variable(F("V")); out.push(`${pad}${v.name} = ${V("A", v.type)}`); break; }
+        case "m_set_number": case "m_set_text": case "m_set_bool": case "m_set_player": case "m_set_place": { const v = variable(F("V")), c = V("A", v.type); out.push(`${pad}${v.name} = ${v.type === "Player" ? `flint.name(${c})` : c}`); break; }
         case "m_var_set": { const v = shared(b, F("V"), ctx); if (v) out.push(pad + v.write(V("A", v.t))); break; }
         case "m_var_add": { const v = shared(b, F("V"), ctx); if (!v) break; if (v.t !== "double") { problem(b, "Only numbers can be added to"); break; } out.push(pad + v.write(`${v.read} + ${V("A", "double")}`)); break; }
         case "m_change": out.push(`${pad}${variable(F("V")).name} += ${V("A", "double")}`); break;
         case "m_save": out.push(`${pad}flint.save_number(${savedName(b, ctx)}, ${V("A", "double")})`); break;
         case "m_add": { const n = savedName(b, ctx); out.push(`${pad}flint.save_number(${n}, flint.load_number(${n}) + ${V("A", "double")})`); break; }
         case "m_signal": if (!F("C")) problem(b, "Choose a component"); else out.push(`${pad}flint.after(0.05, "mm_signal", ${ctx.args.player ? `${literal(F("C") + "|")} + flint.name(${ctx.args.player.c})` : literal(F("C") + "|")})`); break;
-        case "m_call": { const n = F("F"); if (!n) { problem(b, "Choose a function"); break; } const target = tops.find((t) => t.type === "m_function" && t.getFieldValue("NAME") === n); const wanted = target ? SIGNATURES[target.getFieldValue("S")][1] : []; const args = wanted.map(([a, t]) => ctx.args[a]?.c ?? (["x", "y", "z"].includes(a) && ctx.args.player ? `flint.place_${a}(flint.place_of(${ctx.args.player.c}))` : t === "string" ? '""' : (problem(b, `${n} needs ${ARGS[a][0]}`), "null"))); out.push(`${pad}${n}(${args.join(", ")})`); break; }
+        case "m_call": {
+          const n = F("F"), target_ = tops.find((t) => t.type === "m_function" && t.getFieldValue("NAME") === n);
+          if (!n) { problem(b, "Choose a function"); break; }
+          const given = (target_ ? ownArgs(target_) : []).map(([a, t]) => {
+            const here = ctx.args[a], inner = inputOf(b, "A_" + a);
+            if (inner) return fit(expr(inner, ctx), t, inner);
+            if (here && here.t === t) return here.c;
+            if (["x", "y", "z"].includes(a) && ctx.args.place) return `flint.place_${a}(${ctx.args.place.c})`;
+            if (["x", "y", "z"].includes(a) && ctx.args.player) return `flint.place_${a}(flint.place_of(${ctx.args.player.c}))`;
+            return value(b, "A_" + a, t, ctx);
+          });
+          out.push(`${pad}${n}(${given.join(", ")})`);
+          break;
+        }
         default: { const f = api.get(b.type); if (f) out.push(pad + call(b, f, ctx).c); }
       }
     }
@@ -207,11 +271,11 @@ export function generate(workspace, script, api, globals = []) {
   for (const b of tops) {
     const F = (n) => b.getFieldValue(n);
     if (b.type === "m_event") { const e = F("E"), n = unique(`${script}_${e}`); starts.push(`flint.on("${e}", "${n}")`); root(b, n, EVENTS[e][1], EVENTS[e][2], `“${EVENTS[e][0]}”`); }
-    else if (b.type === "m_function") { const n = F("NAME"); if (used.has(n)) problem(b, `Two functions are called ${n}`); used.add(n); root(b, n, SIGNATURES[F("S")][1], false, `“${n}”`); }
+    else if (b.type === "m_function") { const n = F("NAME"); if (used.has(n)) problem(b, `Two functions are called ${n}`); used.add(n); root(b, n, ownArgs(b), false, `“${n}”`); }
     else if (b.type === "m_value") {
-      const n = F("NAME"), args = F("S") === "player" ? { player: { c: "player", t: "Player" } } : {}, ctx = { args, what: `“${n}”` };
+      const n = F("NAME"), args = F("S") === "player" ? { player: { c: "player", t: "Player" } } : {}, ctx = { args, gives: true, what: `“${n}”` };
       if (used.has(n)) problem(b, `Two functions are called ${n}`); used.add(n);
-      const lines = body(b.getInputTargetBlock("DO"), ctx, 1), inner = b.getInputTargetBlock("V");
+      const lines = body(b.getInputTargetBlock("DO"), ctx, 1), inner = inputOf(b, "V");
       let v = inner ? expr(inner, ctx) : { c: "0", t: "int" };
       if (!inner) problem(b, "Something is missing: what is the value?");
       if (/^[A-Z]/.test(v.t)) v = { c: fit(v, "string", b), t: "string" };
@@ -222,9 +286,9 @@ export function generate(workspace, script, api, globals = []) {
     else if (b.type === "m_every") { const n = unique(`${script}_every`); starts.push(`flint.every(${Math.max(0.05, Number(F("N")))}, "${n}")`); root(b, n, [], false, "a timer"); }
     else if (b.type === "m_used") { const n = unique(`${script}_used`); starts.push(`flint.when_used(${literal(F("I"))}, "${n}")`); root(b, n, [["player", "Player"], ["stack", "Stack"]], false, "using an item"); }
   }
-  const zero = { double: "0.0", string: '""', bool: "false" };
+  const zero = { double: "0.0", string: '""', bool: "false", Player: '""', Place: "null" }, held = { Player: "string", Place: "flint.Place?" };
   const code = ["# Written by Modmancer from the blocks of this script; changes made here are lost.", "import flint", "",
-    ...[...names.values()].map((v) => `${v.type} ${v.name} = ${zero[v.type]}`), ...(names.size ? [""] : []), ...starts, ...(starts.length ? [""] : []),
+    ...[...names.values()].map((v) => `${held[v.type] || v.type} ${v.name} = ${zero[v.type]}`), ...(names.size ? [""] : []), ...starts, ...(starts.length ? [""] : []),
     ...functions.flatMap((f) => [...f, ""]), ...(tidy ? ["private function tidy(double n) returns string", "    return string(int(n)) if n == double(int(n)) else string(n)", "end", ""] : [])].join("\n");
   return { code, problems };
 }

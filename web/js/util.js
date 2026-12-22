@@ -93,7 +93,10 @@ const GRIDS = {
   items: "........##.|.......####|......####.|.....####..|....####...|.#.####....|.#####.....|..###......|.#####.....|##..##.....|#..........",
   variables: "...........|...##.##...|..#.....#..|..#.....#..|..#..#..#..|.#..###..#.|..#..#..#..|..#.....#..|..#.....#..|...##.##...|...........",
   shield: "...........|.#########.|.#...#...#.|.#...#...#.|.#...#...#.|.#########.|.#...#...#.|..#..#..#..|..#..#..#..|...#.#.#...|....###....",
+  reset: "...........|....####.#.|..##....##.|.##....###.|.#.........|.#.........|.#.......#.|.##.....##.|..##...##..|...#####...|...........",
   bolt: "......###..|.....###...|....###....|...###.....|..#######..|.....###...|....###....|...###.....|...##......|..##.......|..#........",
+  fit: "####...####|#.........#|#.........#|#..#####..#|...#####...|...#####...|...#####...|#..#####..#|#.........#|#.........#|####...####",
+  tidy: "...........|######.....|######.....|...........|#########..|#########..|...........|####.......|####.......|...........|...........",
   search: "...........|..####.....|.#....#....|.#....#....|.#....#....|.#....#....|..####.....|......#....|.......##..|........##.|...........",
   plus: "...........|.....#.....|.....#.....|.....#.....|.....#.....|.#########.|.....#.....|.....#.....|.....#.....|.....#.....|...........",
   close: "...........|.#.......#.|..#.....#..|...#...#...|....#.#....|.....#.....|....#.#....|...#...#...|..#.....#..|.#.......#.|...........",
@@ -217,11 +220,11 @@ export function menu(x, y, entries, title) {
 // Asks for a few values. fields: [{ key, label, value, options, hint }]
 export function ask(title, fields, action, extra) {
   return new Promise((done) => {
-    const inputs = {};
+    const inputs = {}, rows = {};
     const problem = h("p.problem", { hidden: true });
     const form = h("form.dialog.px", { role: "dialog", "aria-label": title },
       h("h2", title), extra,
-      fields.map((f) => h("label", h("span", f.label),
+      fields.map((f) => rows[f.key] = h("label", h("span", f.label),
         inputs[f.key] = f.options ? h("select", f.options.map((o) => h("option", { value: o[0] ?? o, selected: (o[0] ?? o) === f.value }, o[1] ?? o)))
           : h("input", { value: f.value ?? "", type: f.type || "text", step: f.step, spellcheck: false, autocomplete: "off", placeholder: f.placeholder || "" }),
         f.hint && h("small", f.hint))), problem,
@@ -229,6 +232,9 @@ export function ask(title, fields, action, extra) {
     const shade = h("div.shade", { onpointerdown: (e) => e.target === shade && finish(null) }, form);
     const key = (e) => { if (e.key === "Escape") { e.stopPropagation(); finish(null); } };
     const finish = (value) => { removeEventListener("keydown", key, true); shade.remove(); if (value === null) blip("close"); done(value); };
+    // A field can depend on the others: `when` gets their values.
+    const fit = () => { for (const f of fields) if (f.when) rows[f.key].hidden = !f.when(Object.fromEntries(fields.map((g) => [g.key, inputs[g.key].value]))); };
+    form.addEventListener("change", fit); fit();
     form.onsubmit = async (e) => {
       e.preventDefault();
       const values = Object.fromEntries(fields.map((f) => [f.key, inputs[f.key].type === "number" ? Number(inputs[f.key].value) : inputs[f.key].value]));
@@ -240,7 +246,7 @@ export function ask(title, fields, action, extra) {
     };
     addEventListener("keydown", key, true);
     $("#layer").append(shade); blip("dialog");
-    animate(form, [{ transform: "translateY(40px) rotateX(-20deg)", opacity: 0 }, { transform: "none", opacity: 1 }]);
+    animate(form, [{ transform: "translateY(34px)", opacity: 0 }, { transform: "none", opacity: 1 }]);
     (form.querySelector("input, select") || form.querySelector(".solid")).focus();
   });
 }

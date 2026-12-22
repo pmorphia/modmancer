@@ -1,9 +1,9 @@
 // Runs the game with the mod through Flint, and shows what it says.
-import { app, api, $, h, icon, toast, animate, SOFT, emit, on, blip, debounce, setSetting } from "./util.js";
+import { app, api, $, h, icon, toast, confirm, animate, SOFT, emit, on, blip, debounce, setSetting } from "./util.js";
 import { save } from "./editor.js";
 
 const panel = $("#console");
-let job = 0, starting = false, stopping = false, output, title, follow = true;
+let job = 0, kind = "", starting = false, stopping = false, resetting = false, output, title, follow = true;
 const NAMES = { client: "The game", test: "Tests", check: "Check", build: "Build", server: "Server" };
 
 export function drawPlay() {
@@ -12,6 +12,10 @@ export function drawPlay() {
   b.setAttribute("aria-busy", starting || (!!job && stopping));
   drawReady();
   b.title = job ? "Stop the game" : "Try the mod in Minecraft (F5)";
+  const r = $("#reset"), other = !!job && kind !== "client";
+  r.replaceChildren(icon("reset"), h("span", resetting ? "Resetting" : "Reset"));
+  r.setAttribute("aria-busy", resetting); r.setAttribute("aria-label", "Reset player and world"); r.disabled = resetting || starting || other;
+  r.title = "Reset player and world";
 }
 export function openConsole() {
   if (!panel.hidden) return;
@@ -29,7 +33,7 @@ function write(text) {
   if (follow) output.scrollTop = output.scrollHeight;
 }
 export async function run(mode = "client") {
-  if (starting) return;                    // pressed again before the host answered
+  if (starting || resetting) return;       // pressed again before the host answered
   if (job) return stop();
   if (!app.project) return;
   starting = true; stopping = false; drawPlay();
@@ -39,7 +43,7 @@ export async function run(mode = "client") {
     const waiting = mode === "client" && app.settings.ready ? (await api("run/show", {}, 20)).id : 0;
     warm = { id: 0, state: "off" };
     const { id } = waiting ? { id: waiting } : await api("run/start", { mode }, 20);
-    job = id; starting = false; drawPlay(); if (mode === "client") { emit("playing"); blip("launch"); }
+    job = id; kind = mode; starting = false; drawPlay(); if (mode === "client") { emit("playing"); blip("launch"); }
     openConsole(); output.replaceChildren(); follow = true;
     title.textContent = NAMES[mode];
     write(waiting ? "The game was loaded already: here it is.\n" : mode === "client" ? "Building the mod and starting Minecraft. The first time takes a while.\n" : "");
@@ -63,10 +67,30 @@ export async function run(mode = "client") {
     }
   } catch (e) { toast(e.message, "bad"); }
   job = 0; starting = stopping = false; drawPlay(); emit("played");
-  prepare();
+  load();
 }
 export async function stop() { if (!job || stopping) return; stopping = true; drawPlay(); await api("run/stop", { id: job }, 10).catch((e) => { stopping = false; drawPlay(); toast(e.message, "bad"); }); }
 $("#play").addEventListener("click", () => run());
+
+// The world the mod is tried in keeps what happened in it. This makes it new, and plays again if it was open.
+export async function reset() {
+  if (!app.project || resetting || starting || (job && kind !== "client")) return;
+  if (!await confirm("Reset player and world?", "The game starts from the beginning. Your mod is not touched.", "Reset")) return;
+  if (starting || resetting || (job && kind !== "client")) return;
+  const again = !!job;
+  resetting = true; if (job) stopping = true;
+  turn++; warm = { id: 0, state: "off" }; drawPlay();
+  let done = false;
+  try {
+    const { wiped } = await api("run/reset", { id: job }, 40);
+    for (let i = 0; job && i < 100; i++) await new Promise((d) => setTimeout(d, 100));      // until run() has seen the end
+    done = true; blip("remove"); toast(wiped ? "Player and world are reset" : "Player and world were new already", "good");
+  } catch (e) { toast(e.message, "bad"); }
+  resetting = false; drawPlay();
+  if (done) emit("reset");
+  if (done && again) run(); else load();
+}
+$("#reset").addEventListener("click", reset);
 
 // The lightning switch: the game waits, loaded and without a window, and is loaded again after
 // every change. Play then only has to show it.
@@ -84,9 +108,9 @@ const setWarm = (state, text = "") => {
   Object.assign(warm, { state, text }); drawReady();
 };
 async function load() {
-  if (!app.settings.ready || job || starting || !app.project) return;
+  if (!app.settings.ready || job || starting || resetting || !app.project) return;
   const mine = ++turn;
-  setWarm("loading");
+  setWarm("loading"); begun = performance.now();
   try {
     const { id } = await api("run/warm", {}, 60);
     warm.id = id;
@@ -99,7 +123,10 @@ async function load() {
     }
   } catch (e) { if (mine === turn) setWarm("trouble", e.message); }
 }
-const prepare = debounce(load, 2500);
+// Edits made while the game still loads are collected: each of them would stop a half-loaded game.
+let begun = 0;
+const soon = debounce(load, 2500), later = debounce(load, 7000);
+const prepare = () => performance.now() - begun < 30000 ? later() : soon();
 on("written", () => { if (!app.settings.ready || job || starting) return; if (app.project && warm.state !== "off") setWarm("loading"); prepare(); });
 on("loaded", () => prepare()); on("ready", () => drawPlay());
 $("#ready").addEventListener("click", () => {

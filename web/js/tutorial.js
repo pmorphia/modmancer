@@ -9,7 +9,7 @@ let turned = 0, flown = 0, zone = null, sign = null;
 const STEPS = [
   { title: "I'm Ember", say: () => ["This is your mod, seen from inside. Let's build a doorway that greets people. It takes about three minutes."], target: null, next: "Light the way" },
   { title: "Look around", say: () => ["Hold the ", key("right mouse button"), " and move the mouse."], target: "#world", on: "looked", done: () => (turned += 6) > 260 },
-  { title: "Fly", say: () => [key("W"), " ", key("A"), " ", key("S"), " ", key("D"), " move you. ", key("Space"), " goes up, ", key("Shift"), " down."], target: "#world", on: "flew", done: () => ++flown > 28 },
+  { title: "Fly", say: () => [key("W"), " ", key("A"), " ", key("S"), " ", key("D"), " move you. ", key("Space"), " goes up, ", key("Shift"), " down. Hold ", key("Ctrl"), " to go faster."], target: "#world", on: "flew", done: () => ++flown > 28 },
   { title: "Hang up a sign", say: () => ["Drag ", h("b", "Text"), " into the world and let go where it should float."], target: "[data-type=text]", before: () => openPage("components"), on: "placed", done: (c) => c.type === "text" && (sign = c.id) },
   { title: "Make it yours", say: () => ["This panel holds everything about the sign. Change its text, then press ", key("Tab"), "."], target: "#inspector textarea", before: () => sign && E.find(sign) && E.select([sign]), on: "scene", done: () => sign && E.find(sign)?.props.text !== "&lWelcome!" },
   { title: "Feel who comes", say: () => ["Drag a ", h("b", "Trigger zone"), " to the ground near the sign. It notices players who walk in."], target: "[data-type=zone]", before: () => openPage("components"), on: "placed", done: (c) => c.type === "zone" && (zone = c.id) },
@@ -18,7 +18,8 @@ const STEPS = [
   { title: "Now, blocks", say: () => ["Every block of the game is on this page, yours too."], target: "[data-page=blocks]", on: "page", done: (p) => p === "blocks" },
   { title: "Raise a wall", say: () => ["Take the box (", key("B"), "). Drag a floor, let go, move up, and click. ", key("Ctrl"), " ", key("Z"), " takes anything back."], target: "[data-tool=box]", before: () => E.hold("block:stone_bricks"), on: "boxed", done: () => true },
   { title: "Change the hour", say: () => ["The sun up here is the theme. Pick another time of day."], target: "#sky-dial", on: "theme", done: () => true },
-  { title: "It's alive", say: () => [h("b", "Play"), " starts Minecraft with your mod. ", key("Ctrl"), " ", key("Tab"), " switches between the editor, scripts, resources, and the mod itself."], target: "#play", next: "Done" },
+  { title: "It's alive", say: () => [h("b", "Play"), " starts Minecraft with your mod. ", key("Ctrl"), " ", key("Tab"), " switches between the editor, scripts, resources, and the mod itself."], target: "#play", next: "What then?" },
+  { title: "Try again", say: () => ["The game goes on where you left it. The red ", h("b", "Reset"), " resets player and world, so you can try your mod from the start. Your mod is not touched."], target: "#reset", next: "Done" },
 ];
 const FLAME = [["....y....", "...yy....", "...yoy...", "..yooy.y.", ".yoorooy.", ".yorrroy.", ".oorwroo.", "..orwwo..", "...ooo..."], [".....y...", "....yy...", "...yoy...", ".y.yooy..", ".yoorooy.", ".yorrroy.", ".oorwroo.", "..owwro..", "...ooo..."]];
 const TINT = { y: "#ffd45e", o: "#ff9a33", r: "#f25c2a", w: "#fff6cf" };

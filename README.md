@@ -22,18 +22,23 @@ with Modmancer.
 **Ctrl+Tab** switches between them. Browsers keep Ctrl+Tab for themselves: use **Ctrl+\`** or
 **Alt+1** to **Alt+4** there.
 
+A new mod is empty. Its world for trying it out is flat, or a landscape from a seed (with Flint alpha-6); the *Mod* page
+changes that later, for the next world that *Reset* makes.
+
 - **Editor**: the scene. The library on the right has *Components* (mobs, villagers, loot, shops,
   text, triggers, timers, teleporters, and more), *Blocks*, *Items*, *Variables*, and *Scripts*. Drag anything into
   the world, or into the hotbar. An item in the world becomes an item spawn, and a function becomes a
   Runner that gives it its position.
 - **Scripts**: Blockly blocks for all of Flint, made from Flint's own reference, with the Flywheel
-  they become beside them. *Go on as text* turns a script into a file you write by hand.
+  they become beside them. What an event or a function gets is shown on it as orange blocks: pull them
+  out and use them. The + on a function adds more, of 15 kinds. `/` finds a block by its words. *Go on as text* turns a script into a file you write by hand.
 - **Resources**: a pixel editor that repaints the scene as you draw, sounds, and every other file.
 - **Mod**: its name and version, where the scene stands, and Play, Build, Check, and Test.
 
 | Editor | |
 |---|---|
 | Right button, W A S D, Space, Shift | look, fly, up, down; the wheel while turning sets the speed |
+| Ctrl while flying | three times as fast |
 | Q E B N L G C | select, place, box, brush, line, push and pull, connect |
 | 1 to 9, wheel, middle button | hotbar, next slot, pick a block |
 | click, Ctrl + click, Shift + click | select a component or a block, one more, every block up to there |
@@ -50,8 +55,15 @@ are, light, haze, the width of view, thickness and color of outlines, text size,
 letters, and less movement.
 
 The lightning bolt beside **Play** keeps the game loaded in the background, without a window, and
-loads it again after every change; Play then shows it at once. It needs Flint alpha-5 and about
+loads it again after every change and as soon as you close it; Play then shows it at once. It needs Flint alpha-5 and about
 1.5 GB of memory while it waits.
+
+The window draws 60 times a second, also in the computer's power-saver profile (that needs Flywheel
+2.39 or newer). If it hears a click but shows no new picture for three seconds, Modmancer saves, opens
+the window again, and from then on draws in a safer way (*Safe drawing* behind the eye).
+
+The red **Reset** button resets player and world: the game starts from the beginning, in a new world
+(`.flint/client/saves/Development`). The mod itself is not touched. If the game is open, it starts again.
 
 ## Variables
 
@@ -102,6 +114,7 @@ the player's name.
 
 ## Limits
 
+- Components that were moved or deleted since the last game take what they had put there with them.
 - The scene is built when it changed since the world last saw it. Blocks that players changed there
   are built over; those outside it stay.
 - The ground itself cannot be dug in the editor.

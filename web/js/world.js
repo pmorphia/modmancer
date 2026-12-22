@@ -370,9 +370,21 @@ canvas.addEventListener("wheel", (e) => {
 }, { passive: false });
 let emitWheel = () => false;
 export const takeWheel = (f) => { emitWheel = f; };
-addEventListener("keydown", (e) => { if (app.tab === "editor" && !typing() && !e.ctrlKey && !e.metaKey && !e.altKey && !$("#layer").children.length) keys.add(e.code); });
-addEventListener("keyup", (e) => keys.delete(e.code));
-addEventListener("blur", () => { keys.clear(); release(); });
+// Ctrl flies faster. It also begins shortcuts, such as Ctrl + D, so W A S D only fly with it while
+// the camera is on its way or turning, and from then on until Ctrl is let go.
+const MOVES = ["KeyW", "KeyA", "KeyS", "KeyD", "Space", "ShiftLeft"], FAST = 3;
+let ctrl = false, riding = false;
+addEventListener("keydown", (e) => {
+  if (app.tab !== "editor" || typing() || e.metaKey || e.altKey || $("#layer").children.length) return;
+  if (e.key === "Control") ctrl = true;
+  if (!e.ctrlKey) return keys.add(e.code);
+  riding ||= eye.turning || e.code === "KeyW" || MOVES.some((k) => keys.has(k));
+  if (!riding || !MOVES.includes(e.code)) return;
+  keys.add(e.code);
+  e.preventDefault(); e.stopImmediatePropagation();
+}, true);
+addEventListener("keyup", (e) => { keys.delete(e.code); if (e.key === "Control") ctrl = riding = false; }, true);
+addEventListener("blur", () => { keys.clear(); ctrl = riding = false; release(); });
 
 function moveCamera(dt) {
   yaw.target = eye.yaw; pitch.target = eye.pitch;
@@ -382,7 +394,7 @@ function moveCamera(dt) {
   push.y = (keys.has("Space") ? 1 : 0) - (keys.has("ShiftLeft") ? 1 : 0);
   const moving = push.lengthSq() > 0;
   if (moving) { flight = null; push.normalize(); emit("flew"); }
-  speed.addScaledVector(push, eye.pace * 9 * dt);
+  speed.addScaledVector(push, eye.pace * (ctrl ? FAST : 1) * 9 * dt);
   speed.multiplyScalar(Math.exp(-dt * 9));
   camera.position.addScaledVector(speed, dt);
   if (flight) {
@@ -402,7 +414,7 @@ function moveCamera(dt) {
 const frames = [];
 export const eachFrame = (f) => frames.push(f);
 let before = performance.now(), time = 0, revealing = false;
-// Full speed while you do something; half of it while only small things turn on their own; and next
+// Full speed while the window is in front, less while you do something else, and next
 // to nothing while the game runs in front, which needs the graphics card more.
 let lively = 0;
 export const stir = (ms = 1500) => { lively = Math.max(lively, performance.now() + ms); };
@@ -411,15 +423,24 @@ for (const name of ["scene", "selection", "theme", "tab", "problems"]) on(name, 
 on("theme", () => { stale = true; });
 let playing = false;
 on("playing", () => { playing = true; }); on("played", () => { playing = false; stir(); });
-const pause = (now) => now < lively || revealing || flight || keys.size || dirty.size ? 0 : playing && !document.hasFocus() ? 1000 : document.hasFocus() ? 30 : 60;
+const pause = (now) => now < lively || revealing || flight || keys.size || dirty.size ? 0 : playing && !document.hasFocus() ? 1000 : document.hasFocus() ? 0 : 60;
 
 // Fewer pixels when the graphics card cannot keep up, and all of them again once it can.
 const sharp = Math.min(devicePixelRatio, 2);
-let slow = 0, quick = 0, tries = 0;
+let slow = 0, quick = 0, tries = 0, trial = null, paced = 0;
 function adapt(dt) {
   const ratio = renderer.getPixelRatio();
+  if (trial) {                             // did fewer pixels help? If not, something else sets the pace
+    trial.sum += dt;
+    if (++trial.n < 40) return;
+    if (trial.sum / trial.n > trial.before * 0.88) { renderer.setPixelRatio(trial.ratio); tries = 99; }
+    trial = null; slow = quick = 0;
+    return;
+  }
+  paced += (dt - paced) * 0.08;
+  if (tries > 6) return;
   slow = dt > 0.026 ? slow + 1 : Math.max(0, slow - 0.5); quick = dt < 0.0185 ? quick + 1 : 0;
-  if (slow > 45 && ratio > sharp * 0.55) { renderer.setPixelRatio(Math.max(sharp * 0.55, ratio * 0.82)); slow = quick = 0; tries++; }
+  if (slow > 45 && ratio > sharp * 0.55) { trial = { ratio, before: paced, sum: 0, n: 0 }; renderer.setPixelRatio(Math.max(sharp * 0.55, ratio * 0.82)); slow = quick = 0; tries++; }
   else if (quick > 900 && ratio < sharp && ratio >= sharp * 0.5 && tries < 6) { renderer.setPixelRatio(Math.min(sharp, ratio / 0.82)); quick = 0; }
 }
 const size = new THREE.Vector2(), ahead = new THREE.Vector3(), middle = new THREE.Vector3();

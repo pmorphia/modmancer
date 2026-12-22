@@ -44,7 +44,7 @@ export const TYPES = {
   players: { label: "Player joins", group: "Triggers", icon: "name_tag", about: "Notices players who join.", props: [], out: { join: "a player joins", first: "a player joins for the first time" }, in: {} },
   timer: { label: "Timer", group: "Triggers", icon: "clock", about: "Rings again and again.",
     props: [seconds("every", "Every … s", 5), flag("running", "Runs from the start", true)], out: { ring: "it rings" }, in: { start: "Start", stop: "Stop", ring: "Ring now" } },
-  runner: { label: "Runner", group: "Triggers", icon: "command_block", about: "Runs one of your functions, and gives it this position.",
+  runner: { label: "Runner", group: "Triggers", icon: "golden_boots", about: "Runs one of your functions, and gives it this position.",
     props: [{ key: "script", label: "Function", type: "script", value: "" }, pick("when", "When", "load", [["load", "The world loads"], ["join", "A player joins"], ["every", "Again and again"], ["told", "Only when told to"]]), seconds("every", "Every … s", 5)], out: {}, in: { run: "Run" } },
 
   delay: { label: "Delay", group: "Logic", icon: "repeater", about: "Waits, then passes the signal on.", props: [seconds("seconds", "Wait … s", 2)], out: { done: "the time is over" }, in: { start: "Start" } },
@@ -65,6 +65,8 @@ export const TYPES = {
   door: { label: "Moving wall", group: "World", icon: "iron_door", about: "Fills a space with blocks and takes them away.", props: [...cells, id("closed", "Closed", "block", "iron_bars"), id("open", "Open", "block", "air")], out: { opened: "it opens", closed: "it closes" }, in: { open: "Open", close: "Close", toggle: "Open or close" } },
   blast: { label: "Blast", group: "World", icon: "tnt", about: "An explosion or a bolt of lightning.", props: [pick("kind", "Kind", "explosion", [["explosion", "Explosion"], ["lightning", "Lightning"]]), n("power", "Power", 3, { min: 0 }), flag("breaks", "Breaks blocks", false)], out: {}, in: { boom: "Set off" } },
   sky: { label: "Time and weather", group: "World", icon: "sunflower", about: "Changes the sky.", props: [pick("time", "Time", "noon", ["keep", "day", "noon", "night", "midnight"]), pick("weather", "Weather", "clear", ["keep", "clear", "rain", "thunder"]), flag("onload", "When the world loads", true)], out: {}, in: { apply: "Change" } },
+  commandblock: { label: "Command block", group: "World", icon: "command_block", about: "A real command block. Impulse runs once, Repeating 20 times a second, Chain after the one that points at it. Redstone and wires can set it off.",
+    props: [text("command", "Command", "say hello", { long: true, hint: "{player} is the player who set it off, or the nearest; type { for more" }), pick("kind", "Kind", "impulse", [["impulse", "Impulse"], ["repeating", "Repeating"], ["chain", "Chain"]]), pick("power", "Runs", "redstone", [["redstone", "When told to"], ["always", "By itself"]]), pick("points", "Arrow points", "ahead", [["ahead", "Forward"], ["up", "Up"], ["down", "Down"]]), flag("conditional", "Only if the one behind it worked", false)], out: {}, in: { run: "Run", stop: "Stop" } },
   command: { label: "Command", group: "World", icon: "repeating_command_block", about: "Runs any command of the game.", props: [text("command", "Command", "say hello", { hint: "{target} is the player; {x} {y} {z} is where the signal came from" })], out: {}, in: { run: "Run" } },
 };
 for (const t of Object.values(TYPES)) for (const p of t.props) p.type ||= "text";

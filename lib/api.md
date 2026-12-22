@@ -955,6 +955,14 @@ seed(World world) returns int
 
 The world's seed.
 
+### world_spawn
+
+```flywheel
+world_spawn(World world) returns Place
+```
+
+Where new players start in the world.
+
 ## New items and blocks
 
 ### item
@@ -1259,6 +1267,15 @@ is_development() returns bool
 ```
 
 Whether the game runs from `flint server`, `client`, `play`, or `dev`.
+
+### stop_spawns
+
+```flywheel
+stop_spawns(string entity)
+```
+
+Keeps an entity from appearing in the world by itself, in every biome. Commands, spawn eggs,
+spawners, and mods still make it. Call it while the mod loads, not in a handler.
 
 ### has_mod
 

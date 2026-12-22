@@ -15,7 +15,7 @@ export async function refresh() {
   await mc.loadOwn();
   emit("listing"); refreshLibrary();
 }
-on("listing", () => $("#file-list") && drawList());
+on("listing", () => app.tab === "resources" && $("#file-list") && drawList());
 
 export function draw(path) {
   if (!$("#file-list")) {
@@ -40,7 +40,7 @@ function drawList() {
   const pictures = files.filter((f) => PICTURE.test(f)), sounds = files.filter((f) => SOUND.test(f)), code = files.filter((f) => f.endsWith(".fw") && !generated(f)), other = files.filter((f) => !pictures.includes(f) && !sounds.includes(f) && !f.endsWith(".fw") && !generated(f)), made = files.filter((f) => f.endsWith(".fw") && generated(f));
   const row = (f, look, name) => h("button.item", { "aria-current": f === open, title: f, onclick: () => openFile(f), oncontextmenu: (e) => { e.preventDefault(); menu(e.clientX, e.clientY, [["Rename", () => rename(f), "pencil"], ["Delete", () => remove(f), "trash"]], f.split("/").pop()); } }, look, h("span", name));
   const head = (title, label, action) => h("h3", title, action && h("button", { title: label, "aria-label": label, onclick: action }, icon("plus")));
-  const thumb = (f) => { const i = h("img", { src: projectUrl(f) + "?" + (stamps[f] || 0), alt: "", width: 22, height: 22 }); Object.assign(i.style, { imageRendering: "pixelated", objectFit: "cover", objectPosition: "top" }); return i; };
+  const thumb = (f) => { const i = h("img", { src: projectUrl(f) + "?" + (stamps[f] || 0), "data-file": f, alt: "", width: 22, height: 22 }); Object.assign(i.style, { imageRendering: "pixelated", objectFit: "cover", objectPosition: "top" }); return i; };
   $("#file-list").replaceChildren(...[
     head("Textures", "New texture, item, or block", (e) => { const r = e.currentTarget.getBoundingClientRect(); menu(r.x, r.bottom + 4, [["New item or block", newThing, "items"], ["Only a texture", newTexture, "resources"], ["From a file", () => pickFiles(".png"), "import"]]); }), ...pictures.map((f) => row(f, thumb(f), pretty(f.match(PICTURE)[1].split("/").slice(1).join("/") || f.match(PICTURE)[1]))),
     head("Sounds", "Add a sound", () => pickFiles("audio/*,.ogg")), ...sounds.map((f) => row(f, icon("sound"), pretty(f.match(SOUND)[1]))),
@@ -191,6 +191,10 @@ const fromHex = (s) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16)).con
 function toHsv([r, g, b]) { const m = Math.max(r, g, b), d = m - Math.min(r, g, b); const hue = !d ? 0 : m === r ? ((g - b) / d + 6) % 6 : m === g ? (b - r) / d + 2 : (r - g) / d + 4; return [hue * 60, m ? d / m : 0, m / 255]; }
 function fromHsv([hh, s, v]) { const f = (n) => { const k = (n + hh / 60) % 6; return Math.round((v - v * s * Math.max(0, Math.min(k, 4 - k, 1))) * 255); }; return [f(5), f(3), f(1), 255]; }
 
+// One picture of the thing in space for all of them: starting WebGL anew for each takes long.
+let shown = null;
+const preview = () => shown ||= new THREE.WebGLRenderer({ canvas: h("canvas", { id: "preview3d", title: "Drag to turn" }), alpha: true, antialias: true });
+
 async function openPicture(path) {
   const image = await new Promise((done) => { const i = new Image(); i.onload = () => done(i); i.onerror = () => done(null); i.src = projectUrl(path) + "?" + Date.now(); });
   if (open !== path) return;
@@ -211,7 +215,7 @@ async function openPicture(path) {
   const keep = () => { past.push(snapshot()); if (past.length > 100) past.shift(); future = []; };
   const put = (d) => { if (d.width !== w || d.height !== hh) { canvas.width = w = d.width; canvas.height = hh = d.height; fit(); } g.putImageData(d, 0, 0); changed(); };
   const undo = () => { if (past.length) { future.push(snapshot()); put(past.pop()); blip("undo"); } }, redo = () => { if (future.length) { past.push(snapshot()); put(future.pop()); blip("redo"); } };
-  const store = debounce(async () => { try { await upload(path, canvas); stamps[path] = Date.now(); if ($("#file-list")) drawList(); } catch (e) { toast(e.message, "bad"); } }, 500);
+  const store = debounce(async () => { try { await upload(path, canvas); stamps[path] = Date.now(); const small = $(`#file-list img[data-file="${CSS.escape(path)}"]`); if (small) small.src = projectUrl(path) + "?" + stamps[path]; } catch (e) { toast(e.message, "bad"); } }, 500);
   const changed = () => { dirty = true; if (texture) { const copy = h("canvas", { width: w, height: hh }); copy.getContext("2d").drawImage(canvas, 0, 0); mc.setOwn(texture, copy); } store(); drawUsed(); };
 
   // View
@@ -300,7 +304,7 @@ async function openPicture(path) {
   const number = (key, label, more) => h("label.row", h("span", label), h("input", { type: "number", value: thing[key], step: "any", min: 0, ...more, onchange: (e) => E.change(() => { thingNow()[key] = clamp(+e.target.value || 0, 0, more?.max ?? 1e6); }) }));
   const select = (key, label, list) => h("label.row", h("span", label), h("select", { onchange: (e) => E.change(() => { thingNow()[key] = e.target.value; }) }, list.map((v) => h("option", { value: v, selected: thing[key] === v }, pretty(v)))));
   const thingNow = () => app.scene.content.find((c) => c.name === name && c.kind === thing.kind);
-  side.append(...[h("canvas", { id: "preview3d", title: "Drag to turn" }), h("div.pair", now, code), sv, hue, h("h3", "In this picture"), used, h("h3", "Palette"), h("div.swatches", RAMPS.map(swatch)),
+  side.append(...[preview().domElement, h("div.pair", now, code), sv, hue, h("h3", "In this picture"), used, h("h3", "Palette"), h("div.swatches", RAMPS.map(swatch)),
     thing && h("div", h("h3", pretty(name)), ...{ block: () => [number("hardness", "Hardness"), number("resistance", "Withstands"), number("light", "Light", { max: 15, step: 1 })], food: () => [number("food", "Fills", { max: 20, step: 1 }), number("saturation", "Lasts", { step: 0.1 })], tool: () => [select("tool", "Kind", ["sword", "pickaxe", "axe", "shovel", "hoe"]), select("strength", "Strength", ["wood", "stone", "iron", "gold", "diamond", "netherite"])], item: () => [number("stack", "Stacks to", { max: 64, min: 1, step: 1 })] }[thing.kind]()),
     h("div.pair", h("button.ghost", { title: "Replace the picture with one of the game's", onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); choose(block ? "block" : "item", r.x - 320, r.y, copyFrom); } }, icon("import"), "From the game"), h("select", { title: "Size", "aria-label": "Size", onchange: (e) => resize(+e.target.value) }, [...new Set([16, 32, 64, w])].sort((a, b) => a - b).map((n) => h("option", { value: n, selected: n === w }, `${n} px`)))),
     h("button.ghost.danger", { onclick: async () => { if (!thing) return remove(path); if (!await confirm(`Delete ${pretty(name)}?`, "The texture goes with it. Places in the scene that use it stay empty in the game.", "Delete it")) return; closeOpen(false); closeOpen = () => {}; open = null; E.change(() => { app.scene.content = app.scene.content.filter((c) => c !== thingNow()); }); await api("file/delete", { path }); await refresh(); draw(); } }, icon("trash"), "Delete")].filter(Boolean));
@@ -310,25 +314,25 @@ async function openPicture(path) {
   bench.replaceChildren(h("div.studio", rail, easel, side));
   brush.hsv ||= toHsv(brush.color);
   drawRail(); paintColor(); drawUsed(); fit();
-  animate(easel, [{ transform: "scale(.6) rotate(-3deg)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 520 });
+  animate(easel, [{ transform: "scale(.94)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 520 });
   const watch = new ResizeObserver(() => fit()); watch.observe(easel);
 
   // The picture on the thing it is for
-  const stage = $("#preview3d"), renderer = new THREE.WebGLRenderer({ canvas: stage, alpha: true, antialias: true }), scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(32, 1.25, 0.1, 20), map = new THREE.CanvasTexture(canvas);
+  const renderer = preview(), stage = renderer.domElement, scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(32, 1.25, 0.1, 20), map = new THREE.CanvasTexture(canvas);
   Object.assign(map, { magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter, colorSpace: THREE.SRGBColorSpace, generateMipmaps: false });
   camera.position.set(0, 1.1, 3.1); camera.lookAt(0, 0, 0);
   const light = new THREE.DirectionalLight(0xffffff, 2.4); light.position.set(2, 3, 2.5); scene.add(light, new THREE.AmbientLight(0xffffff, 1.4));
   const holder = new THREE.Group(); scene.add(holder);
   let turn = 0.6, tilt = 0, spin = 0.5, held = null;
   if (block) holder.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ map, alphaTest: 0.3 })));
-  stage.addEventListener("pointerdown", (e) => { held = [e.clientX, e.clientY]; stage.setPointerCapture(e.pointerId); });
-  stage.addEventListener("pointermove", (e) => { if (!held) return; spin = (e.clientX - held[0]) * 0.8; turn += (e.clientX - held[0]) * 0.012; tilt = clamp(tilt + (e.clientY - held[1]) * 0.01, -1.2, 1.2); held = [e.clientX, e.clientY]; });
-  stage.addEventListener("pointerup", () => { held = null; });
-  let before = performance.now(), skip = 0;
+  stage.onpointerdown = (e) => { held = [e.clientX, e.clientY]; stage.setPointerCapture(e.pointerId); };
+  stage.onpointermove = (e) => { if (!held) return; spin = (e.clientX - held[0]) * 0.8; turn += (e.clientX - held[0]) * 0.012; tilt = clamp(tilt + (e.clientY - held[1]) * 0.01, -1.2, 1.2); held = [e.clientX, e.clientY]; };
+  stage.onpointerup = () => { held = null; };
+  let before = performance.now();
   (function tick(t) {
     if (!live) return;
     requestAnimationFrame(tick);
-    if (app.tab !== "resources" || (!held && !dirty && ++skip % 2)) return;
+    if (app.tab !== "resources") { before = t; return; }
     const dt = Math.min(0.05, (t - before) / 1000); before = t;
     if (dirty && w && hh) {
       dirty = false; map.dispose(); map.needsUpdate = true;
@@ -348,5 +352,5 @@ async function openPicture(path) {
     e.preventDefault();
   };
   addEventListener("keydown", key);
-  closeOpen = (save = true) => { live = false; removeEventListener("keydown", key); watch.disconnect(); map.dispose(); renderer.dispose(); renderer.forceContextLoss(); if (save && store.waiting()) store.now(); };
+  closeOpen = (save = true) => { live = false; removeEventListener("keydown", key); watch.disconnect(); map.dispose(); if (save && store.waiting()) store.now(); };
 }
