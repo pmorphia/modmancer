@@ -123,6 +123,26 @@ async function load() {
     }
   } catch (e) { if (mine === turn) setWarm("trouble", e.message); }
 }
+// Has the game make its world: it starts without a window, and ends again unless it was to wait anyway.
+export async function makeWorld() {
+  if (job || starting || resetting) return false;
+  const waits = !!app.settings.ready, project = app.project, until = (f) => new Promise((d) => setTimeout(d, f));
+  if (waits) load();
+  const mine = waits ? 0 : ++turn;
+  let id = waits ? 0 : (await api("run/warm", {}, 60)).id;
+  for (;;) {
+    await until(1000);
+    if (job || starting || resetting || project !== app.project) return false;
+    if (waits) { if (warm.state === "trouble") throw new Error("the game could not start. The lightning switch says why"); if (warm.state !== "ready") continue; await until(3000); return true; }
+    if (mine !== turn) return false;
+    const r = await api("run/state", { id }, 10);
+    if (r.replaced) return false;
+    if (!r.alive) throw new Error("the game could not start. Press Play to see why");
+    if (!r.ready) continue;
+    await api("run/cool", {}, 20);         // it saves the world on its way out
+    return true;
+  }
+}
 // Edits made while the game still loads are collected: each of them would stop a half-loaded game.
 let begun = 0;
 const soon = debounce(load, 2500), later = debounce(load, 7000);

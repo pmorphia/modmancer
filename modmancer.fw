@@ -19,7 +19,7 @@ import .lib.mc
 import .lib.project
 import .lib.scene
 
-const string VERSION = "alpha-4"
+const string VERSION = "alpha-5"
 const int DEFAULT_PORT = 4757
 const string MINECRAFT = "26.4.1"
 
@@ -299,6 +299,9 @@ private function adopt_stage() returns void
     if host.flint != "" and not fs.read(fs.join(host.flint, "flint.fw")).contains("function stop_spawns(") do
         stage = stage.replace("flint.stop_spawns(\"slime\")", "quiet = true")      # an older Flint
     end
+    if host.flint != "" and not fs.read(fs.join(host.flint, "flint.fw")).contains("function change_block(") do
+        stage = stage.replace("flint.change_block(block, what, value)", "flint.warn(\"changing kinds of blocks needs a newer Flint\")").replace("flint.block_state(", "flint.block_at(")
+    end
     if not knows_worlds() do                  # and it only makes flat worlds
         stage = stage.replace("flint.world_spawn(flint.overworld())", "flint.place(flint.overworld(), 0, 64, 0)")
     end
@@ -307,6 +310,8 @@ end
 
 private function save_scene(json.value data) returns web.response
     adopt()
+    var saved = inside("modmancer/scene.json")
+    scene.name_kinds(host.root, json.parse(fs.read(saved)) if fs.exists(saved) else json.parse("{{}}"), data)
     write_file("modmancer/scene.json", json.stringify(data))
     return regenerate(data)
 end
@@ -343,6 +348,22 @@ private function listing() returns string
     return "\"files\":" + json.encode(project.files(host.root)) + ",\"functions\":" + json.encode(project.functions(host.root)) +
         ",\"values\":" + json.encode(project.values(host.root)) + ",\"ownItems\":" + json.encode(project.declared(host.root, "item|food_item|tool")) +
         ",\"ownBlocks\":" + json.encode(project.declared(host.root, "block"))
+end
+
+# The world the mod is tried in: what the scene has saved in it, and the files its land is in.
+private function land() returns web.response
+    var world = ".flint/client/saves/Development"
+    var saved = inside("{world}/flint/{project.id(host.root)}.json")
+    string[] regions = []
+    var directory = "{world}/dimensions/minecraft/overworld/region"
+    if fs.is_dir(inside(directory)) do
+        for name in fs.list(inside(directory)) do
+            if regex.matches("r\\.-?\\d+\\.-?\\d+\\.mca", name) do
+                regions.push("{directory}/{name}")
+            end
+        end
+    end
+    return reply("{{\"saved\":" + (fs.read(saved) if fs.exists(saved) else "{{}}") + ",\"regions\":" + json.encode(regions) + "}}")
 end
 
 private function script_name(string name) returns string
@@ -682,6 +703,8 @@ private function handle(string method, json.value body) returns web.response
         case "api" do
             var own = fs.join(host.flint, "docs/api.md")
             return reply("{{\"text\":" + json.encode(fs.read(own if host.flint != "" and fs.exists(own) else fs.join(host.home, "lib/api.md"))) + "}}")
+        case "land" do
+            return land()
         case "run/start" do
             return start(text_of(body, "mode"))
         case "run/warm" do

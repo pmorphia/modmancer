@@ -3,13 +3,14 @@
 import { app, $, h, icon, on, animate, SOFT, blip, emit, calm } from "./util.js";
 import * as mc from "./mc.js";
 import * as E from "./editor.js";
-import { TYPES, isBlock } from "./components.js";
+import { TYPES, isBlock, isKind } from "./components.js";
 
 let state = null;
 const NS = "http://www.w3.org/2000/svg";
 const svg = (tag, props) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(props)) e.setAttribute(k, v); return e; };
 const upper = (s) => s[0].toUpperCase() + s.slice(1);
 const blocksWithWires = () => [...new Set(app.scene.links.flatMap((l) => [l.from, l.to]).filter((i) => i && isBlock(i)))];
+const kindsWithWires = () => [...new Set(app.scene.links.map((l) => l.from).filter(isKind))];
 const entry = (id) => { const d = E.describe(id); return d && [id, d.where ? `${d.name} at ${d.where}` : d.name]; };
 
 // to: a component, a block, "functions", or "" for everything there is.
@@ -60,7 +61,7 @@ function draw() {
   if (!a || (to && to !== "functions" && !E.describe(to))) return state.close();
   const choose = (value, options, set, label) => h("select", { "aria-label": label, onchange: (e) => { set(e.target.value); state.armed = null; draw(); blip("choose"); } }, options.map(([v, l]) => h("option", { value: v, selected: v === value }, l)));
   const sources = app.scene.components.filter((c) => Object.keys(TYPES[c.type].out).length || c.id === from).map((c) => [c.id, c.name]);
-  for (const id of new Set([...blocksWithWires(), ...(isBlock(from) ? [from] : [])])) sources.push(entry(id));
+  for (const id of new Set([...blocksWithWires(), ...kindsWithWires(), ...(isBlock(from) || isKind(from) ? [from] : [])])) sources.push(entry(id));
   const targets = [["", "Everything"], ["functions", "Your functions"], ...app.scene.components.filter((c) => Object.keys(TYPES[c.type].in).length || c.id === to).map((c) => [c.id, c.name])];
   for (const id of new Set([...blocksWithWires(), ...(isBlock(to) ? [to] : [])])) targets.push(entry(id));
   const outs = Object.entries(a.type.out);

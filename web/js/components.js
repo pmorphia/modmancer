@@ -73,6 +73,18 @@ for (const t of Object.values(TYPES)) for (const p of t.props) p.type ||= "text"
 
 // A block of the scene can be at either end of a wire too. It is known by its place: "@x,y,z".
 export const BLOCK = { label: "Block", icon: "stone", about: "", props: [], out: { used: "a player right-clicks it", broken: "a player breaks it", step: "a player steps on it" }, in: { show: "Put it back", hide: "Take it away" } };
+// Every block of a kind, wherever it is. Its name in wires is "#stone".
+export const KIND = { label: "Kind of block", icon: "stone", about: "", props: [], out: BLOCK.out, in: {} };
+export const isKind = (id) => id[0] === "#";
+// What can be changed about a kind of block: the game's own name for it, and which values make sense.
+export const STRENGTHS = [
+  { key: "hardness", label: "Hardness", hint: "How long it takes to break: dirt 0.5, stone 1.5, obsidian 50", max: 1000 },
+  { key: "resistance", label: "Blast resistance", hint: "Against explosions: stone 6, obsidian 1200", max: 1e6 },
+  { key: "light", label: "Light", hint: "0 to 15; a torch gives 14. Blocks in the world light up after a reset", max: 15, step: 1 },
+  { key: "friction", label: "Slipperiness", hint: "0.6 for most blocks, 0.98 for ice", max: 1.1 },
+  { key: "speed", label: "Walking speed", hint: "1 is normal, 0.4 is soul sand", max: 5 },
+  { key: "jump", label: "Jump height", hint: "1 is normal, 0.5 is honey", max: 5 },
+];
 // What blocks can be, besides what they are.
 export const TRAITS = {
   protect: { label: "Protected", icon: "iron_bars", about: "Players cannot break it" },

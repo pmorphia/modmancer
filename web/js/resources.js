@@ -8,7 +8,7 @@ import { codeEditor } from "./code.js";
 
 const view = $("#view-resources");
 let open = null, bench, closeOpen = () => {};
-const PICTURE = /^assets\/textures\/(.+)\.png$/, SOUND = /^assets\/sounds\/(.+)\.ogg$/, WORDS = /\.(fw|cw|json|toml|md|txt|mcmeta|lang|gitignore|cfg|css|js)$|^[^.]+$/;
+const PICTURE = /^(?:assets|resources\/assets\/minecraft)\/textures\/(.+)\.png$/, SOUND = /^assets\/sounds\/(.+)\.ogg$/, WORDS = /\.(fw|cw|json|toml|md|txt|mcmeta|lang|gitignore|cfg|css|js)$|^[^.]+$/;
 
 export async function refresh() {
   Object.assign(app.project, await api("project/listing"));
@@ -135,6 +135,27 @@ export async function newThing() {
   } catch (e) { toast(e.message, "bad"); }
 }
 on("new-thing", newThing);
+// A picture of a block, to draw on. One of the game's is copied into the mod first, where it takes
+// the place of the original.
+on("edit-texture", async (texture) => {
+  const path = texture.includes(":") ? `assets/textures/${texture.split(":")[1]}.png` : mc.gamePath(texture);
+  try {
+    if (!app.project.files.includes(path)) {
+      const image = await mc.textureImage(texture);
+      if (!image) return toast("The game's pictures are not here yet: they come with the first Play", "bad");
+      const n = image.width, c = h("canvas", { width: n, height: n });      // of a moving picture, the first
+      c.getContext("2d").drawImage(image, 0, 0, n, n, 0, 0, n, n);
+      await upload(path, c); await refresh();
+    }
+    emit("go", "resources", path);
+  } catch (e) { toast(e.message, "bad"); }
+});
+on("usual-texture", async (texture) => {
+  if (!await confirm("Use the game's picture again?", `What you drew over ${pretty(texture.split("/").pop())} is deleted.`, "Use the game's")) return;
+  const path = mc.gamePath(texture);
+  if (open === path) { closeOpen(false); closeOpen = () => {}; open = null; bench.replaceChildren(); }
+  try { await api("file/delete", { path }); await refresh(); emit("selection"); blip("remove"); } catch (e) { toast(e.message, "bad"); }
+});
 async function newTexture() {
   const v = await ask("New texture", [{ key: "name", label: "Name", value: "block/pattern", hint: "block/… or item/…", check: (n) => !/^[a-z0-9_]+(\/[a-z0-9_]+)+$/.test(n) ? "Such as block/pattern" : app.project.files.includes(`assets/textures/${n}.png`) ? "This texture exists already" : "" }, { key: "size", label: "Size", value: "16", options: ["16", "32", "64"] }], "Make it");
   if (!v) return;
@@ -202,7 +223,7 @@ async function openPicture(path) {
   let w = image.width, hh = image.height;
   const canvas = h("canvas", { width: w, height: hh }), g = canvas.getContext("2d", { willReadFrequently: true }), over = h("canvas"), o = over.getContext("2d");
   g.drawImage(image, 0, 0);
-  const id = path.match(PICTURE)?.[1], texture = id && `${app.project.id}:${id}`, block = id?.startsWith("block/"), name = id?.split("/").slice(1).join("/");
+  const id = path.match(PICTURE)?.[1], games = path.startsWith("resources/"), texture = id && (games ? id : `${app.project.id}:${id}`), block = id?.startsWith("block/"), name = id?.split("/").slice(1).join("/");
   const easel = h("div.easel", { style: { cursor: "crosshair" } }, canvas, over);
   let zoom = 20, panX = 0, panY = 0, live = true, dirty = true, past = [], future = [], act = null, hoverAt = null;
   const at = (x, y) => { const d = g.getImageData(x, y, 1, 1).data; return [...d]; };
@@ -300,7 +321,7 @@ async function openPicture(path) {
       h("button", { title: "Mirror (M)", "aria-label": "Mirror", "aria-pressed": brush.mirror, onclick: mirror }, icon("mirror")), h("button", { title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: undo }, icon("undo")), h("button", { title: "Redo (Ctrl+Y)", "aria-label": "Redo", onclick: redo }, icon("redo")));
   }
   const mirror = () => { brush.mirror = !brush.mirror; blip(brush.mirror ? "on" : "off"); drawRail(); drawOver(); };
-  const thing = app.scene.content.find((c) => c.name === name && (c.kind === "block") === !!block);
+  const thing = !games && app.scene.content.find((c) => c.name === name && (c.kind === "block") === !!block);
   const number = (key, label, more) => h("label.row", h("span", label), h("input", { type: "number", value: thing[key], step: "any", min: 0, ...more, onchange: (e) => E.change(() => { thingNow()[key] = clamp(+e.target.value || 0, 0, more?.max ?? 1e6); }) }));
   const select = (key, label, list) => h("label.row", h("span", label), h("select", { onchange: (e) => E.change(() => { thingNow()[key] = e.target.value; }) }, list.map((v) => h("option", { value: v, selected: thing[key] === v }, pretty(v)))));
   const thingNow = () => app.scene.content.find((c) => c.name === name && c.kind === thing.kind);

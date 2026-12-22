@@ -5,7 +5,7 @@ import * as mc from "./mc.js";
 import * as S from "./stage.js";
 import * as W from "./world.js";
 import * as E from "./editor.js";
-import { TYPES, GROUPS, BLOCK, TRAITS, bound, namesIn } from "./components.js";
+import { TYPES, GROUPS, BLOCK, KIND, TRAITS, STRENGTHS, bound, namesIn } from "./components.js";
 import { page as variablePage, pickName, suggest, known, KINDS as HOLDS } from "./vars.js";
 import { asProperty, asEvent, call, setProp } from "./drops.js";
 import { openWires } from "./wires.js";
@@ -158,17 +158,52 @@ function events(ids, type) {
 }
 const told = (id, type) => { const list = app.scene.links.filter((l) => l.to === id); return [list.length > 0 && h("h4", "Told by"), ...list.map((l) => linkRow(l, `${nameAt(l.from)}: ${type.in[l.action]}`))]; };
 
+// Everything about a kind of block, for all of them at once.
+let every = "";
+export function editKind(id) { every = id; draw(); blip("choose"); }
+on("edit-kind", editKind);
+function kindPanel(id) {
+  const now = E.kindOf(id), usual = mc.usualName(id), self = "#" + id, made = app.scene.content.find((c) => c.kind === "block" && `${app.project.id}:${c.name}` === id);
+  let count = 0; for (const [, , , s] of W.allBlocks()) if (mc.parseState(s).id === id) count++;
+  const row = ({ key, label, hint, max, step }) => {
+    // A block of this mod has these three already, where it was made.
+    const own = made && ["hardness", "resistance", "light"].includes(key), v = own ? made[key] : now[key];
+    return h("label.row.prop", { "data-kind": key }, h("span", label), h("input", { type: "number", value: v ?? "", placeholder: "As usual", min: 0, max, step: step || "any", onchange: (e) => {
+      const text = e.target.value.trim(), n = text === "" || !Number.isFinite(+text) ? "" : Math.min(max, Math.max(0, step ? Math.round(+text) : +text));
+      if (own) E.change(() => { made[key] = n === "" ? { hardness: 1.5, resistance: 6, light: 0 }[key] : n; }); else E.setKind(id, key, n);
+      draw(true);
+    } }), h("small", hint));
+  };
+  const pictures = mc.texturesOf(id).slice(0, 10), path = (t) => t.includes(":") ? `assets/textures/${t.split(":")[1]}.png` : mc.gamePath(t);
+  const picture = (t) => { const changed = !t.includes(":") && app.project.files.includes(path(t)); return h("div.picture", { class: changed ? "picture changed" : "picture" }, h("button", { title: `Draw ${pretty(t.split("/").pop())}`, "data-texture": t, onclick: () => emit("edit-texture", t) }, mc.iconOf("texture:" + t, 44), h("small", pretty(t.split("/").pop()))),
+    changed && h("button.ghost", { title: "Use the game's picture again", "aria-label": "Use the game's picture again", onclick: () => emit("usual-texture", t) }, icon("undo"))); };
+  const traitBox = h("div.traits", Object.entries(TRAITS).map(([k, t]) => h("button.trait", { title: t.about, "aria-pressed": now[k] ? "true" : "false", onclick: () => { E.setKind(id, k, !now[k]); blip(now[k] ? "off" : "on"); draw(true); } }, mc.iconOf(t.icon, 24), h("span", t.label, h("small", t.about)))));
+  traitBox.takes = (thing) => thing.startsWith("trait:"); traitBox.gives = (thing) => { E.setKind(id, thing.slice(6), true); blip("on"); draw(true); };
+  const touched = Object.keys(now).length || app.scene.links.some((l) => l.from === self);
+  return [h("button.ghost.back", { onclick: () => { every = ""; blip("choose"); draw(); } }, icon("arrow"), "Only this block"),
+    h("header", mc.iconOf(id, 40), h("input", { value: now.name || usual, "aria-label": "Name", spellcheck: false, onchange: (e) => { const n = e.target.value.trim(); E.setKind(id, "name", n === usual ? "" : n); draw(true); } })),
+    h("p", `Every ${usual}, everywhere: ${count ? `the ${count} in your scene, ` : ""}those in the world, and all that are placed later.`),
+    h("h4", "It looks like"), pictures.length ? h("div.pictures", pictures.map(picture)) : h("p.note", "The game draws this block in a way of its own, so it has no picture to change."),
+    h("h4", "It is"), ...STRENGTHS.map(row),
+    h("h4", "Every one is"), traitBox, ...events([self], KIND),
+    touched && h("footer", h("button.ghost.danger", { title: "Pictures stay as they are", onclick: () => { E.resetKind(id); draw(true); } }, icon("undo"), "As usual again"))];
+}
+
 function blockPanel(cells) {
-  const states = cells.map((c) => mc.parseState(W.getBlock(...c) || "air")), ids = [...new Set(states.map((s) => s.id))], one = cells.length === 1, options = {};
+  const states = cells.map((c) => mc.parseState(W.blockAt(...c) || "air")), ids = [...new Set(states.map((s) => s.id))], one = cells.length === 1, options = {};
   for (const id of ids.slice(0, 20)) for (const [k, values] of Object.entries(mc.propertiesOf(id))) options[k] = [...new Set([...(options[k] || []), ...values])];
+  // The land leaves out what is as usual.
+  for (const s of states) s.props = { ...mc.parseState(mc.defaultState(s.id)).props, ...s.props };
   const shared = (k) => { const all = new Set(states.filter((s) => k in s.props).map((s) => s.props[k])); return all.size === 1 ? [...all][0] : null; };
   const held = E.heldThing(), links = cells.length <= 400 ? cells.map((c) => "@" + c.join()) : [];
-  const card = ([k, t]) => { const n = cells.filter((c) => E.marksOf(c)[k]).length; return h("button.trait", { title: t.about, "aria-pressed": n === cells.length ? "true" : n ? "mixed" : "false", onclick: () => E.mark(cells, k, n !== cells.length) }, mc.iconOf(t.icon, 24), h("span", t.label, h("small", t.about))); };
+  const everyone = (k) => ids.every((id) => E.kindOf(id)[k]);
+  const card = ([k, t]) => { const n = cells.filter((c) => E.marksOf(c)[k]).length; if (everyone(k)) return h("button.trait", { title: `Every ${mc.nameOf(ids[0])} is. Click to change that`, "aria-pressed": "true", onclick: () => editKind(ids[0]) }, mc.iconOf(t.icon, 24), h("span", t.label, h("small", "As every block of its kind"))); return h("button.trait", { title: t.about, "aria-pressed": n === cells.length ? "true" : n ? "mixed" : "false", onclick: () => E.mark(cells, k, n !== cells.length) }, mc.iconOf(t.icon, 24), h("span", t.label, h("small", t.about))); };
   const traitBox = h("div.traits", Object.entries(TRAITS).map(card));
   traitBox.takes = (thing) => thing.startsWith("trait:"); traitBox.gives = (thing) => E.mark(cells, thing.slice(6));
   const list = cells.length;
   return [h("header", mc.iconOf(ids[0], 40), h("h2", one ? mc.nameOf(ids[0]) : `${list} blocks`)),
     h("p", one ? `Block at ${cells[0].join(" ")}` : ids.slice(0, 4).map((id) => `${states.filter((s) => s.id === id).length} × ${mc.nameOf(id)}`).join(", ") + (ids.length > 4 ? `, and ${ids.length - 4} more kinds` : "")),
+    ...ids.slice(0, 4).map((id) => h("button.every", { title: "Change how all of them look, what they are, and what they do", "data-every": id, onclick: () => editKind(id) }, mc.iconOf(id, 24), h("span", `Edit every ${mc.nameOf(id)}`), icon("arrow"))),
     ...Object.entries(options).map(([k, values]) => { const now = shared(k); return h("label.row", h("span", pretty(k)), values.length === 2 && values.includes("true") ? h("input", { type: "checkbox", checked: now === "true", indeterminate: now === null, onchange: (e) => E.setProperty(k, String(e.target.checked)) })
       : h("select", { onchange: (e) => E.setProperty(k, e.target.value) }, now === null && h("option", { value: "", selected: true, disabled: true }, "Different"), values.map((v) => h("option", { value: v, selected: now === v }, pretty(v))))); }),
     h("h4", one ? "This block is" : "These blocks are"), traitBox,
@@ -177,13 +212,14 @@ function blockPanel(cells) {
 }
 
 function draw(keep) {
-  const ids = [...S.selected], cells = E.chosenCells().filter((c) => W.getBlock(...c)), key = ids.join() + ";" + (cells.length > 200 ? cells.length : cells.join("|"));
-  const scroll = box.scrollTop, fresh = key !== shown;
-  shown = key;
+  const ids = [...S.selected], cells = E.chosenCells().filter((c) => W.blockAt(...c)), key = ids.join() + ";" + (cells.length > 200 ? cells.length : cells.join("|"));
+  if (!ids.length && cells.length) { if (every && !cells.some((c) => mc.parseState(W.blockAt(...c)).id === every)) every = ""; } else every = "";
+  const page_ = key + every, scroll = box.scrollTop, fresh = page_ !== shown;
+  shown = page_;
   if (key === ";" || !app.scene) { box.hidden = true; return; }
   box.hidden = false;
   if (cells.length && !ids.length) {
-    box.replaceChildren(...blockPanel(cells).flat().filter(Boolean));
+    box.replaceChildren(...(every ? kindPanel(every) : blockPanel(cells)).flat().filter(Boolean));
   } else if (ids.length + cells.length > 1) {
     const kinds = {}; for (const id of ids) kinds[E.find(id).type] = (kinds[E.find(id).type] || 0) + 1;
     box.replaceChildren(h("header", h("h2", `${ids.length + cells.length} selected`)), h("p", (cells.length ? `${cells.length} × Block, ` : "") + Object.entries(kinds).map(([k, n]) => `${n} × ${TYPES[k].label}`).join(", ")),
@@ -191,7 +227,7 @@ function draw(keep) {
       h("footer", h("button.ghost", { onclick: () => E.duplicate() }, icon("copy"), "Duplicate"), h("button.ghost.danger", { onclick: E.remove }, icon("trash"), "Delete")));
   } else {
     const c = E.find(ids[0]), t = TYPES[c.type];
-    const move = (i) => num(c.pos[i], (v) => { E.change(() => { c.pos[i] = i === 1 ? Math.max(0, v) : v; }); }, { step: 0.5 });
+    const move = (i) => num(c.pos[i], (v) => { E.change(() => { c.pos[i] = i === 1 ? Math.max(W.bottom, v) : v; }); }, { step: 0.5 });
     box.replaceChildren(
       h("header", mc.iconOf(t.icon, 38), h("input", { value: c.name, "aria-label": "Name", spellcheck: false, onchange: (e) => E.change(() => { c.name = e.target.value.trim() || t.label; }) })), h("p", t.about),
       ...(app.problems || []).filter((p) => p.part === c.id).map((p) => h("div.warning", p.message)),

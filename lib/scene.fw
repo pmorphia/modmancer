@@ -254,6 +254,117 @@ private function block_parts(json.value scene) returns json.value[]
     return out
 end
 
+# Kinds of blocks that are different everywhere, as components of their own too: "#minecraft:stone".
+private function kind_parts(json.value scene) returns json.value[]
+    map<string, string> props = {}
+    if json.has(scene, "types") do
+        for id in json.keys(scene["types"]) do
+            props[id] = json.stringify(scene["types"][id])
+        end
+    end
+    for l in json.items(scene["links"]) do
+        var from = text(l, "from")
+        if from.starts_with("#") and not (from.slice(1) in props) do
+            props[from.slice(1)] = "{{}}"
+        end
+    end
+    json.value[] out = []
+    for id, own in props do
+        out.push(json.parse("{{\"id\":" + json.encode("#" + whole_id(id)) + ",\"type\":\"kind\",\"name\":" + json.encode("Every " + id) +
+            ",\"yaw\":0,\"pos\":[0,0,0],\"props\":" + own + "}}"))
+    end
+    return out
+end
+
+private function whole_id(string id) returns string
+    return id if id.contains(":") else "minecraft:" + id
+end
+
+const string[] STRENGTHS = ["hardness", "resistance", "light", "friction", "speed", "jump"]
+
+# The calls that change kinds of blocks, while the mod loads.
+private function strengths(json.value scene) returns string
+    string out = ""
+    if json.has(scene, "types") do
+        for id in json.keys(scene["types"]) do
+            for key in STRENGTHS do
+                if json.has(scene["types"][id], key) and json.kind(scene["types"][id][key]) == "number" do
+                    out += "stage.strength({literal(whole_id(id))}, {literal(key)}, {number(scene["types"][id], key, 1.0)})\n"
+                end
+            end
+        end
+    end
+    return out
+end
+
+private function whole_links(json.value scene) returns string
+    string[] out = []
+    for l in json.items(scene["links"]) do
+        var from = text(l, "from")
+        out.push("{{\"from\":" + json.encode("#" + whole_id(from.slice(1)) if from.starts_with("#") else from) + ",\"event\":" + json.encode(text(l, "event")) +
+            ",\"to\":" + json.encode(text(l, "to")) + ",\"action\":" + json.encode(text(l, "action")) + "}}")
+    end
+    return "[" + out.join(",") + "]"
+end
+
+# The names that a scene gives to kinds of blocks, as "file key".
+private function names_of(string root, json.value scene) returns map<string, string>
+    map<string, string> out = {}
+    if json.kind(scene) == "object" and json.has(scene, "types") do
+        for id in json.keys(scene["types"]) do
+            var parts = whole_id(id).split(":")
+            var file = "assets/lang/en_us.json" if parts[0] == project.id(root) else "resources/assets/minecraft/lang/en_us.json"
+            if text(scene["types"][id], "name") != "" do
+                out[file + " block." + parts.join(".")] = text(scene["types"][id], "name")
+            end
+        end
+    end
+    return out
+end
+
+# What a block is called is up to a file of the game's language. Only names that were given in the
+# editor are put there or taken out again. Returns whether a file changed.
+function name_kinds(string root, json.value before, json.value after) returns bool
+    var old = names_of(root, before)
+    var wanted = names_of(root, after)
+    bool changed = false
+    for file in ["assets/lang/en_us.json", "resources/assets/minecraft/lang/en_us.json"] do
+        var path = fs.join(root, file)
+        map<string, string> words = {}
+        if fs.exists(path) do
+            var there = json.parse(fs.read(path))
+            for key in json.keys(there) do
+                words[key] = json.as_string(there[key])
+            end
+        end
+        bool mine = false
+        for key in old.keys() do
+            var word = key.slice(file.length + 1)
+            if key.starts_with(file + " ") and not (key in wanted) and word in words do
+                words.remove(word)
+                mine = true
+            end
+        end
+        for key, name in wanted do
+            var word = key.slice(file.length + 1)
+            if key.starts_with(file + " ") and (not (word in words) or words[word] != name) do
+                words[word] = name
+                mine = true
+            end
+        end
+        if mine do
+            changed = true
+            if words.length == 0 do
+                fs.remove(path)
+            else do
+                fs.mkdir(fs.dirname(path))
+                fs.write(path, json.encode(words, 2) + "\n")
+            end
+        end
+    end
+    return changed
+end
+
 class Problem
     string part
     string message
@@ -327,6 +438,7 @@ function generate(string root, json.value scene) returns Result
 
     # What {{name}} stands for, where a text or a property asks for it.
     json.value[] extra = block_parts(scene)
+    extra.extend(kind_parts(scene))
     map<string, bool> own = {}
     for name in ALWAYS do
         own[name] = true
@@ -397,7 +509,7 @@ function generate(string root, json.value scene) returns Result
     var stamp = crypto.sha1(json.encode(scene["palette"]) + packed).slice(0, 12)
     string[] pieces = []
     for key in ["origin", "links", "palette"] do
-        pieces.push(json.encode(key) + ":" + json.stringify(scene[key]))
+        pieces.push(json.encode(key) + ":" + (whole_links(scene) if key == "links" else json.stringify(scene[key])))
     end
     string[] written = []
     for c in everything do
@@ -435,7 +547,7 @@ function generate(string root, json.value scene) returns Result
     end
     code += "end\n\nfunction read_value(string name, flint.Player[] people, string who, int x, int y, int z) returns string?\n"
     code += reads.join("") + ("    end\n" if reads.length > 0 else "") + "    return null\n"
-    code += "end\n\nstage.begin({whole}, {literal(stamp)}, call_script, read_value)\n"
+    code += "end\n\nstage.begin({whole}, {literal(stamp)}, call_script, read_value)\n" + strengths(scene)
     var things = "# Items and blocks made in Modmancer; it writes this file again when they change.\nimport flint\n\n" + content(scene).join("\n") + "\n"
     return Result(code, things, problems)
 end

@@ -121,6 +121,29 @@ function test_marked_blocks_become_parts()
     testing.assert(not code.contains("\\\"id\\\":\\\"@9,9,9"))
 end
 
+function test_kinds_of_blocks()
+    make({"jar.cw": JAR, "scripts/hi.fw": "import flint\nfunction hello(flint.Player player)\nend\n"})
+    var made = scene.generate(root, json.parse("{{\"origin\":{{}},\"components\":[],\"palette\":[],\"blocks\":[],\"types\":{{\"stone\":{{\"hardness\":3,\"lock\":true}}}},\"links\":[{{\"from\":\"#dirt\",\"event\":\"broken\",\"to\":\"\",\"action\":\"scripts/hi.hello\"}}]}}"))
+    testing.assert_equal(made.problems.length, 0)
+    testing.assert(made.code.contains("stage.strength(\"minecraft:stone\", \"hardness\", 3)"))
+    testing.assert(made.code.contains("#minecraft:stone") and made.code.contains("#minecraft:dirt"))
+end
+
+function test_names_of_kinds()
+    make({"jar.cw": JAR, "resources/assets/minecraft/lang/en_us.json": "{{\"block.minecraft.sand\": \"Dust\"}}"})
+    var none = json.parse("{{}}")
+    var some = json.parse("{{\"types\":{{\"stone\":{{\"name\":\"Rock\"}},\"demo:ruby\":{{\"name\":\"Gem\"}}}}}}")
+    var file = fs.join(root, "resources/assets/minecraft/lang/en_us.json")
+    testing.assert(scene.name_kinds(root, none, some))
+    testing.assert_equal(json.as_string(json.parse(fs.read(file))["block.minecraft.stone"]), "Rock")
+    testing.assert_equal(json.as_string(json.parse(fs.read(fs.join(root, "assets/lang/en_us.json")))["block.demo.ruby"]), "Gem")
+    testing.assert(not scene.name_kinds(root, some, some))
+    scene.name_kinds(root, some, none)
+    testing.assert_equal(fs.read(file).contains("Dust"), true)
+    testing.assert_equal(fs.read(file).contains("Rock"), false)
+    testing.assert(not fs.exists(fs.join(root, "assets/lang/en_us.json")))
+end
+
 function test_a_wire_gives_what_blocks_ask_for()
     make({"jar.cw": JAR, "demo.fw": "", "scripts/hi.fw": "import flint\nfunction hello(flint.Player player, string prize, string word, flint.World w, flint.Stack s) returns void\nend\n",
         "modmancer/scripts/hi.json": "{{\"blocks\":{{\"blocks\":[{{\"type\":\"m_function\",\"fields\":{{\"NAME\":\"hello\"}},\"extraState\":{{\"params\":[{{\"n\":\"player\",\"k\":\"player\"}},{{\"n\":\"prize\",\"k\":\"item\"}},{{\"n\":\"word\",\"k\":\"text\"}}]}}}}]}}}}"})

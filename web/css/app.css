@@ -168,6 +168,9 @@ input[type=checkbox]:checked::after { transform: translateX(16px) rotate(90deg);
 
 /* Inspector ------------------------------------------------------------------------------ */
 #inspector { position: absolute; left: 82px; top: 14px; width: var(--inspector, 296px); max-height: calc(100% - 100px); overflow-y: auto; padding: 13px; }
+/* Its background is painted, since a layer of its own would scroll away with what is in it. */
+#inspector::before { display: none; }
+#inspector { --k: calc(var(--notch) + 2px); --c: linear-gradient(var(--line), var(--line)); background: var(--c) 0 0 / var(--k) var(--k) no-repeat, var(--c) 100% 0 / var(--k) var(--k) no-repeat, var(--c) 0 100% / var(--k) var(--k) no-repeat, var(--c) 100% 100% / var(--k) var(--k) no-repeat, linear-gradient(var(--panel), var(--panel)) 2px 2px / calc(100% - 4px) calc(100% - 4px) no-repeat, var(--line); }
 #inspector header { display: flex; gap: 10px; align-items: center; margin-bottom: 4px; }
 #inspector header input { font: 400 calc(22px * var(--text))/1 var(--display); background: none; border-bottom-color: transparent; padding: 3px; }
 #inspector > p { color: var(--dim); font-size: calc(13px * var(--text)); margin: 0 0 8px; }
@@ -190,7 +193,7 @@ input[type=checkbox]:checked::after { transform: translateX(16px) rotate(90deg);
 .link .icon { width: 13px; height: 13px; color: var(--accent); }
 .link button { margin-left: auto; padding: 3px; }
 .link.broken { box-shadow: inset 3px 0 var(--danger); }
-#inspector footer { display: flex; gap: 4px; margin-top: 12px; border-top: 2px solid var(--line); padding-top: 8px; }
+#inspector footer { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; border-top: 2px solid var(--line); padding-top: 8px; }
 .warning { color: var(--danger); font-size: calc(13px * var(--text)); padding: 6px 0; }
 
 .with { display: flex; align-items: center; gap: 3px; min-width: 0; }
@@ -211,6 +214,13 @@ input[type=checkbox]:checked::after { transform: translateX(16px) rotate(90deg);
 .over:not(.slot) { background: color-mix(in srgb, var(--second) 40%, var(--panel)) !important; }
 .link .name_ { margin: 0; padding: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .event > small { color: var(--dim); }
+.every { display: grid; grid-template-columns: 26px 1fr 16px; gap: 9px; align-items: center; width: 100%; text-align: left; margin: 3px 0 6px; padding: 6px 8px; background: var(--raised); font-weight: 600; box-shadow: inset 4px 0 var(--second); }
+.every:hover { background: var(--line); }
+#inspector .back { padding: 3px 6px; margin: -4px 0 6px -4px; } #inspector .back svg { transform: scaleX(-1); }
+.pictures { display: grid; grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)); gap: 4px; }
+.picture { position: relative; } .picture > button:first-child { width: 100%; display: grid; justify-items: center; gap: 4px; padding: 6px 2px; background: var(--raised); } .picture > button:first-child:hover { background: var(--line); }
+.picture small { color: var(--dim); font-size: calc(11px * var(--text)); line-height: 1.1; text-align: center; overflow-wrap: anywhere; }
+.picture.changed > button:first-child { box-shadow: inset 0 -3px var(--accent); } .picture > .ghost { position: absolute; right: 0; top: 0; padding: 2px; }
 .traits { display: grid; gap: 3px; }
 .trait { display: grid; grid-template-columns: 26px 1fr; gap: 9px; align-items: center; text-align: left; padding: 5px 8px; background: var(--raised); font-weight: 550; line-height: 1.2; }
 .trait small { display: block; color: var(--dim); font-weight: 450; }
@@ -466,3 +476,7 @@ body:has(.wires) :is(#guide, #halo) { z-index: 55; }
 @media (max-width: 1180px) { #reset span { display: none; } }
 @media (max-width: 860px) { #tabs button span { display: none; } #saved { display: none; } #workbench { grid-template-columns: 1fr; } #code { display: none; } }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; animation-duration: 1ms !important; } }
+
+#landing { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 9px 16px; background: var(--panel); color: var(--ink); pointer-events: none; }
+#landing .cube { animation: landing 1.6s steps(8) infinite; }
+@keyframes landing { to { transform: rotate(360deg); } }

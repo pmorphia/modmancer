@@ -25,6 +25,11 @@ with Modmancer.
 A new mod is empty. Its world for trying it out is flat, or a landscape from a seed (with Flint alpha-6); the *Mod* page
 changes that later, for the next world that *Reset* makes.
 
+With a landscape, the editor shows the land around the scene as it is in that world, 112 blocks each
+way. The game makes a new world once, without a window; after each game the land is read again. Every
+block of the ground, grass on a plain or a tree on a hill, can be selected, dug away, moved, and
+changed like those you placed. Only what you change becomes part of the mod.
+
 - **Editor**: the scene. The library on the right has *Components* (mobs, villagers, loot, shops,
   text, triggers, timers, teleporters, and more), *Blocks*, *Items*, *Variables*, and *Scripts*. Drag anything into
   the world, or into the hotbar. An item in the world becomes an item spawn, and a function becomes a
@@ -89,6 +94,11 @@ Blocks can be *Protected*, *Locked*, *Bouncy*, *Painful*, or *Crumbling*: drag o
 block, or select many blocks and switch it on for all. Blocks can also be at either end of a wire: when a
 player right-clicks, breaks, or steps on them, and to be taken away or put back.
 
+*Edit every …*, above the properties of a selected block, is about all blocks of its kind: those in the
+scene, those in the world, and those placed later. There you change its name, its pictures (they open in
+the pixel editor), how hard, bright, slippery, or fast it is, what it is (*Protected* and so on), and
+what happens when players use it. Hardness, light, and the like need Flint alpha-7.
+
 **Connect** (C) opens two panels: what happens on the left, what to do on the right. Drag wires from
 one to the other, as many as you like, and click a wire to cut it. With the keyboard: Enter on one
 side, arrows, Enter on the other.
@@ -117,7 +127,9 @@ the player's name.
 - Components that were moved or deleted since the last game take what they had put there with them.
 - The scene is built when it changed since the world last saw it. Blocks that players changed there
   are built over; those outside it stay.
-- The ground itself cannot be dug in the editor.
+- A place in a landscape that was dug away and then filled again in the editor comes back in the game
+  with the next *Reset*; in a flat world, with the next game.
+- Chests, signs, beds, and the like have no pictures to draw on.
 - *Protected* stops players, not explosions or commands.
 - Where a component stands and which way it faces are fixed; variables do not move it.
 - While you try a mod, slimes do not appear by themselves, and those already in the test world are

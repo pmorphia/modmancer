@@ -106,6 +106,7 @@ private string run_tag = "mm_r0"
 private string drop_tag = "mm_d0"
 private int since_sweep = 0
 private bool quiet = true
+private bool mends = false                                  # a flat world of our own: its ground can be put back
 private function(string, flint.Player[], string, int, int, int) returns void scripts = nobody
 
 private function nobody(string script, flint.Player[] people, string who, int x, int y, int z) returns void
@@ -133,6 +134,15 @@ function begin(string data, string version, function(string, flint.Player[], str
     flint.on("use_block", "mm_use_block")
     flint.on("break_block", "mm_break_block")
     flint.on("death", "mm_death")
+end
+
+# Changes a kind of block everywhere. Called by scene.fw while the mod loads.
+function strength(string block, string what, double value) returns void
+    try
+        flint.change_block(block, what, value)
+    catch Error e
+        flint.warn("{block} stays as it is: {e.message}")
+    end
 end
 
 # Places -----------------------------------------------------------------------------------
@@ -432,7 +442,7 @@ function mm_start() returns void
         var part = Part(json.as_string(p["id"]), json.as_string(p["type"]), json.as_string(p["name"]),
             json.as_double(pos[0]), json.as_double(pos[1]), json.as_double(pos[2]), json.as_double(p["yaw"]), p["props"])
         by_id[part.id] = part
-        if part.type != "block" do               # there can be thousands of those
+        if part.type != "block" and part.type != "kind" do               # there can be thousands of those
             parts.push(part)
         end
     end
@@ -464,6 +474,7 @@ function mm_start() returns void
         origin_x += flint.load_int("mm_start_x")
         origin_z += flint.load_int("mm_start_z")
     end
+    mends = flint.is_development() and not json.as_bool(scene["land"]) and json.as_string(origin["mode"]) == "ground"
     var middle = flint.place(flint.overworld(), origin_x, 64, origin_z)
     flint.block_at(middle)                       # loads the chunk
     if json.as_string(origin["mode"]) == "ground" do
@@ -507,6 +518,14 @@ end
 private function clear(int[] b) returns void
     var world = flint.overworld()
     flint.fill(flint.place(world, b[0], b[1], b[2]), flint.place(world, b[3], b[4], b[5]), "air")
+    if mends do                                  # under the scene there was grass on dirt on bedrock
+        for y in b[1]..b[4] do
+            int deep = origin_y - y
+            if deep > 0 and deep < 5 do
+                flint.fill(flint.place(world, b[0], y, b[2]), flint.place(world, b[3], y, b[5]), "grass_block" if deep == 1 else "bedrock" if deep == 4 else "dirt")
+            end
+        end
+    end
 end
 
 # The box in the world that a component fills with blocks of its own, or nothing.
@@ -1218,8 +1237,13 @@ function mm_watch() returns void
     for who in all do                            # which marked block each stands on
         string under = "@{floor(flint.x(who)) - origin_x},{floor(flint.y(who) - 0.2) - origin_y},{floor(flint.z(who)) - origin_z}"
         string name = flint.name(who)
-        if under in by_id and (not (name in standing) or standing[name] != under) do
-            stepped(by_id[under], who, name)
+        if not (name in standing) or standing[name] != under do
+            int x = floor(flint.x(who))
+            int y = floor(flint.y(who) - 0.2)
+            int z = floor(flint.z(who))
+            for b in marked(flint.place(flint.overworld(), x, y, z)) do
+                stepped(b, who, Signal(name, x, y, z, 0))
+            end
         end
         standing[name] = under
     end
@@ -1267,10 +1291,24 @@ function mm_watch() returns void
     end
 end
 
-# Someone comes to stand on a marked block.
-private function stepped(Part b, flint.Player who, string name) returns void
-    now = here(b, name)
-    fire(b, "step", now)
+# What is special about a block: about the one at this place, and about every one of its kind.
+private function marked(flint.Place place) returns Part[]
+    Part[] out = []
+    string own = "@{flint.place_x(place) - origin_x},{flint.place_y(place) - origin_y},{flint.place_z(place) - origin_z}"
+    if own in by_id do
+        out.push(by_id[own])
+    end
+    string all = "#" + flint.block_at(place)
+    if all in by_id do
+        out.push(by_id[all])
+    end
+    return out
+end
+
+# Someone comes to stand on such a block.
+private function stepped(Part b, flint.Player who, Signal s) returns void
+    now = s
+    fire(b, "step", s)
     if b.flag("bounce") do
         flint.launch(who, 0.0, 1.0, 0.0)
     end
@@ -1278,17 +1316,23 @@ private function stepped(Part b, flint.Player who, string name) returns void
         flint.damage(who, 2.0)
     end
     if b.flag("crumble") do
-        flint.after(0.6, "mm_crumble", b.id)
-        flint.after(5.0, "mm_mend", b.id)
+        string data = "{s.x} {s.y} {s.z} {b.text("state") if b.type == "block" else flint.block_state(flint.place(flint.overworld(), s.x, s.y, s.z))}"
+        flint.after(0.6, "mm_crumble", data)
+        flint.after(5.0, "mm_mend", data)
     end
 end
 
-function mm_crumble(string id) returns void
-    flint.break_block(place_of(by_id[id]), false)
+private function crumbling(string data) returns flint.Place
+    var cut = data.split(" ")
+    return flint.place(flint.overworld(), int(cut[0]), int(cut[1]), int(cut[2]))
 end
 
-function mm_mend(string id) returns void
-    flint.set_block(place_of(by_id[id]), by_id[id].text("state"))
+function mm_crumble(string data) returns void
+    flint.break_block(crumbling(data), false)
+end
+
+function mm_mend(string data) returns void
+    flint.set_block(crumbling(data), data.split(" ")[3])
 end
 
 private function entered(Part p, flint.Player who) returns void
@@ -1385,15 +1429,13 @@ end
 
 private function sensor(string event, flint.Player player, flint.Place place) returns bool
     bool allowed = true
-    string marked = "@{flint.place_x(place) - origin_x},{flint.place_y(place) - origin_y},{flint.place_z(place) - origin_z}"
-    if marked in by_id do
-        var b = by_id[marked]
-        now = here(b, flint.name(player))
+    for b in marked(place) do
+        now = Signal(flint.name(player), flint.place_x(place), flint.place_y(place), flint.place_z(place), 0)
         if event == "broken" and b.flag("protect") do
             flint.actionbar(player, "&7This is protected")
             return false
         end
-        fire(b, event, here(b, flint.name(player)))
+        fire(b, event, now)
         if event == "used" and b.flag("lock") do
             flint.actionbar(player, "&7This is locked")
             return false

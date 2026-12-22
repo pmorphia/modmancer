@@ -7,11 +7,15 @@ import { app, gameUrl, projectUrl, pretty, h } from "./util.js";
 const SIZE = 32;                         // pixels of a layer; 16-pixel textures are doubled
 export const pack = { states: {}, models: {}, items: {}, textures: {}, names: {}, particles: [], sounds: [] };
 export let plain = false;                // whether the game's files are missing
-const own = {};                          // textures of the project: "mod:block/ruby" → canvas
+const own = {}, before = {};                          // textures of the project: "mod:block/ruby" → canvas
 
 export const short = (id) => id.replace(/^minecraft:/, "");
 const bare = (id) => short(id.split("[")[0]);
 export const nameOf = (id) => {
+  const b = bare(id);
+  return app.scene?.types?.[b]?.name || usualName(id);
+};
+export const usualName = (id) => {
   const b = bare(id);
   return pack.names["block." + b] || pack.names["item." + b] || pack.names["entity." + b] || pretty(b);
 };
@@ -48,6 +52,19 @@ function speckle(color, clear) {
   return c;
 }
 
+const GAMES = /^resources\/assets\/minecraft\/textures\/([\w/]+)\.png$/;
+export const gamePath = (texture) => `resources/assets/minecraft/textures/${texture}.png`;
+// The pictures a kind of block is drawn with. Chests, signs, and beds have none of their own.
+export function texturesOf(id) {
+  id = bare(id);
+  if (/^(water|lava)$/.test(id)) return [`block/${id}_still`, `block/${id}_flow`];
+  if (special(id)) return [];
+  const s = pack.states[id], all = new Set();
+  const look = (v) => { for (const one of [v].flat()) { const m = model(one.model); for (const name of Object.keys(m?.textures || {})) if (name !== "particle") { const t = follow(m.textures, "#" + name); if (t) all.add(short(t)); } } };
+  for (const v of Object.values(s?.variants || {})) look(v);
+  for (const p of s?.multipart || []) look(p.apply);
+  return [...all];
+}
 // The project's textures become blocks and items of their own.
 export async function loadOwn() {
   const { id, files, ownBlocks, ownItems } = app.project;
@@ -56,7 +73,14 @@ export async function loadOwn() {
   const items = new Set([...ownItems, ...content.filter((c) => c.kind !== "block").map((c) => c.name)]);
   for (const key of Object.keys(pack.states)) if (key.includes(":")) delete pack.states[key];
   for (const key of Object.keys(pack.items)) if (key.includes(":")) delete pack.items[key];
+  for (const t of Object.keys(before)) if (!files.includes(gamePath(t))) { const old = before[t]; delete before[t]; if (old) own[t] = old; else delete own[t]; if (layers.has(t)) paint(layers.get(t), t); }
   await Promise.all(files.map(async (f) => {
+    const theirs = f.match(GAMES)?.[1];
+    if (theirs) {                          // a picture of the game's that the mod replaces
+      const image = await picture(projectUrl(f) + "?" + Date.now()).catch(() => null);
+      if (image) { if (!(theirs in before)) before[theirs] = own[theirs]; setOwn(theirs, image); }
+      return;
+    }
     const m = f.match(/^assets\/textures\/(block|item)\/([\w/]+)\.png$/);
     if (m) { const image = await picture(projectUrl(f) + "?" + Date.now()).catch(() => null); if (image) setOwn(`${id}:${m[1]}/${m[2]}`, image); }
   }));
@@ -77,7 +101,9 @@ export async function loadOwn() {
   baked.clear(); icons.clear();
 }
 export function setOwn(texture, image) {
+  if (!texture.includes(":") && !(texture in before)) before[texture] = own[texture];
   own[texture] = image;
+  if (!texture.includes(":")) icons.clear();
   for (const key of [...icons.keys()]) if (key.includes(":")) icons.delete(key);
   if (layers.has(texture)) paint(layers.get(texture), texture);
 }
@@ -279,14 +305,15 @@ const baked = new Map();
 export function bake(state) {
   if (baked.has(state)) return baked.get(state);
   const { id, props } = parseState(state), quads = [], tint = tintOf(id), odd = special(id);
-  if (odd) bakeElements(odd, { y: { east: 90, south: 180, west: 270 }[props.facing] || 0 }, tint, quads);
+  if (/^(cave_|void_)?air$/.test(id)) { /* nothing to see */ }
+  else if (odd) bakeElements(odd, { y: { east: 90, south: 180, west: 270 }[props.facing] || 0 }, tint, quads);
   else for (const v of chosen(id, props)) {
     const m = model(v.model);
     if (m?.elements) bakeElements(m, v, tint, quads);
     else if (m?.textures?.particle) bakeElements({ textures: { p: follow(m.textures, "#particle") }, elements: [box([2, 0, 2], [14, 14, 14], "#p")] }, v, tint, quads);
   }
   const sides = new Set(quads.filter((q) => q.cull >= 0 && Math.abs(area(q.points) - 1) < 0.01).map((q) => q.cull));
-  const out = { quads, full: sides.size === 6 && !/glass|leaves|ice$|slime|honey|water|lava|spawner|copper_grate/.test(id), same: /glass|ice$|water|lava|slime/.test(id), id, liquid: /^(water|lava)$/.test(id), glow: /lava|glowstone|sea_lantern|shroomlight|lantern|torch|fire|beacon|froglight|magma/.test(id) };
+  const out = { quads, full: sides.size === 6 && !/glass|leaves|ice$|slime|honey|water|lava|spawner|copper_grate/.test(id), same: /glass|ice$|water|lava|slime/.test(id), id, leaves: /leaves$/.test(id), liquid: /^(water|lava)$/.test(id), glow: /lava|glowstone|sea_lantern|shroomlight|lantern|torch|fire|beacon|froglight|magma/.test(id) };
   out.translucent = () => out.quads.some((q) => seeThrough[q.layer]) || id === "water";
   baked.set(state, out);
   return out;
@@ -323,11 +350,12 @@ export function geometryOf(state, center = true) {
 // Block faces take their picture from the array; `wave` moves whole blocks: they rise into place
 // when a scene opens, and a ripple runs through them when the time of day changes.
 // `edges`: how strong the faint lines around blocks are, and from which brightness they are dark.
-export const edges = { power: { value: 0.35 }, split: { value: 0.06 }, width: { value: 1 } };
+export const edges = { power: { value: 0.35 }, split: { value: 0.06 }, width: { value: 1 }, far: { value: 1e6 } };
 export const wave = { center: { value: new THREE.Vector3() }, reveal: { value: 0 }, ripple: { value: -100 } };
 function hook(material, depth, power = edges.power) {
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, { blocks: { value: array }, waveCenter: wave.center, waveReveal: wave.reveal, waveRipple: wave.ripple, edgePower: power, edgeSplit: edges.split, edgeWidth: edges.width });
+    Object.assign(shader.uniforms, { blocks: { value: array }, waveCenter: wave.center, waveReveal: wave.reveal, waveRipple: wave.ripple, edgePower: power, edgeSplit: edges.split, edgeWidth: edges.width, edgeFar: edges.far });
+    const lines = !depth && power;
     shader.vertexShader = "attribute float layer; attribute vec3 cell; attribute vec4 rim; varying vec4 vRim; varying float vLayer; varying vec2 vPicture; uniform vec3 waveCenter; uniform float waveReveal; uniform float waveRipple;\n" +
       shader.vertexShader.replace("#include <begin_vertex>", `#include <begin_vertex>
         vLayer = layer; vPicture = uv; vRim = rim;
@@ -341,27 +369,38 @@ function hook(material, depth, power = edges.power) {
         transformed.y -= waveK * waveK * waveK * 26.0;
         float waveR = waveD - waveRipple;
         transformed.y += exp(-waveR * waveR / 9.0) * 0.7;`);
-    shader.fragmentShader = "precision mediump sampler2DArray; uniform sampler2DArray blocks; uniform float edgePower, edgeSplit, edgeWidth; varying vec4 vRim; varying float vLayer; varying vec2 vPicture;\n" +
+    shader.fragmentShader = "precision mediump sampler2DArray; uniform sampler2DArray blocks; uniform float edgePower, edgeSplit, edgeWidth, edgeFar; varying vec4 vRim; varying float vLayer; varying vec2 vPicture;\n" +
       shader.fragmentShader.replace("#include <map_fragment>", "vec4 blockTexel = texture(blocks, vec3(vPicture, floor(vLayer + 0.5))); diffuseColor *= blockTexel;")
-        .replace("#include <opaque_fragment>", `#include <opaque_fragment>
+        .replace("#include <opaque_fragment>", !lines ? "#include <opaque_fragment>" : `#include <opaque_fragment>
           if (edgePower > 0.0 && vRim.z != 0.0) {
             // Lines keep their width on the screen, and fade where blocks get too small for them.
             vec2 span = max(fwidth(vRim.xy), 1e-5), off = vRim.z < 0.0 ? 0.5 - abs(fract(vRim.xy) - 0.5) : min(vRim.xy, vRim.zw - vRim.xy);
             vec2 lines = (1.0 - smoothstep(edgeWidth * 0.5, edgeWidth * 0.5 + 1.0, off / span)) * (1.0 - smoothstep(0.07, 0.3, span));
             float line = max(lines.x, lines.y) * edgePower;
+            #ifdef USE_FOG
+              line *= 1.0 - smoothstep(edgeFar * 0.6, edgeFar, vFogDepth);
+            #endif
+            if (line > 0.004) {          // most of a face has none, and need not ask for the rest
             // Dark lines on light blocks, light lines on dark ones, judged by the whole picture.
             float bright = dot(textureLod(blocks, vec3(vPicture, floor(vLayer + 0.5)), 8.0).rgb * vColor.rgb, vec3(0.2126, 0.7152, 0.0722));
             gl_FragColor.rgb = bright > edgeSplit ? gl_FragColor.rgb * (1.0 - line * 0.85) : mix(gl_FragColor.rgb, vec3(0.75, 0.85, 0.85), line * edgePower * 0.35);
             gl_FragColor.a = max(gl_FragColor.a, line * 0.8);
+            }
           }`);
   };
-  material.customProgramCacheKey = () => depth ? "block-depth" : "block";
+  material.customProgramCacheKey = () => depth ? "block-depth" : power ? "block" : "block-far";
   return material;
 }
 export const solid = hook(new THREE.MeshLambertMaterial({ vertexColors: true, alphaTest: 0.3 }));
+// For blocks without holes: the graphics card can skip what is hidden behind them.
+export const whole = hook(new THREE.MeshLambertMaterial({ vertexColors: true }));
+// The same for land far away, without the lines around blocks.
+export const farSolid = hook(new THREE.MeshLambertMaterial({ vertexColors: true, alphaTest: 0.3 }), false, null);
+export const farWhole = hook(new THREE.MeshLambertMaterial({ vertexColors: true }), false, null);
 export const clear = hook(new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
 export const ghost = hook(new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.55, depthWrite: false }));
 export const depth = hook(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, alphaTest: 0.3 }), true);
+export const depthWhole = hook(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), true);
 const still = hook(new THREE.MeshLambertMaterial({ vertexColors: true, alphaTest: 0.1, side: THREE.DoubleSide }), false, { value: 0 });     // pictures of blocks have no lines
 
 // Icons ------------------------------------------------------------------------------------

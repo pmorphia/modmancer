@@ -27,32 +27,86 @@ scene.add(blockGroup);
 const chunkKey = (x, y, z) => (((x >> 4) + 8192) * 16384 + (z >> 4) + 8192) * 1024 + (y >> 4) + 512;    // one number: far quicker to look up than text
 let nearKey = -1, nearChunk;             // the chunk asked for last; the next question is mostly about it too
 let holes = 0;                           // blocks sunk into the ground
+// The land of the real world, where the mod has one: each chunk has it beside the scene's own blocks,
+// which it is never saved with. Without it there is flat grass, and y = 0 is as low as it goes.
+// A block of it that lies buried has HID in its number, until something beside it is taken away. A
+// block that was dug out of it is AIR in the scene, which is not the same as nothing.
+export const AIR = "minecraft:air";
+const HID = 32768, BURIED = 65535, DEEP = -4, HIDDEN = { full: true, id: "", quads: [] }, NONE = new Uint16Array(4096);
+let land = false;
+export let bottom = DEEP + 1;
 const cellOf = (x, y, z) => (x & 15) | (z & 15) << 4 | (y & 15) << 8;
 
 export function getBlock(x, y, z) {
   const key = chunkKey(x, y, z);
   if (key !== nearKey) { nearKey = key; nearChunk = chunks.get(key); }
   const c = nearChunk;
+  const s = c ? palette[c.data[cellOf(x, y, z)]] : null;
+  return s === AIR ? null : s;
+}
+// As getBlock, but tells what was dug away from what was never there.
+export function rawBlock(x, y, z) {
+  const c = chunks.get(chunkKey(x, y, z));
   return c ? palette[c.data[cellOf(x, y, z)]] : null;
+}
+// What the world has at a place without the scene. Flat worlds are grass on dirt on bedrock.
+const flat = (y) => y >= 0 || y < DEEP ? null : y === -1 ? mc.defaultState("grass_block") : y === DEEP ? "minecraft:bedrock" : "minecraft:dirt";
+export function landAt(x, y, z) {
+  if (!land) return flat(y);
+  const n = chunks.get(chunkKey(x, y, z))?.land?.[cellOf(x, y, z)] || 0;
+  return n === BURIED ? null : palette[n & (HID - 1)];
+}
+// What there is to see and to select: the scene's block, or the land's.
+export function blockAt(x, y, z) {
+  const own = rawBlock(x, y, z);
+  return own ? (own === AIR ? null : own) : landAt(x, y, z);
+}
+export function numberOf(state) {
+  if (!numbers.has(state)) { numbers.set(state, palette.length); palette.push(state); }
+  return numbers.get(state);
 }
 export function setBlock(x, y, z, state) {
   const key = chunkKey(x, y, z);
   let c = chunks.get(key);
-  if (!c) { if (!state) return; chunks.set(key, c = { x: x >> 4, y: y >> 4, z: z >> 4, data: new Uint16Array(4096), meshes: [] }); nearKey = -1; }
-  if (state && !numbers.has(state)) { numbers.set(state, palette.length); palette.push(state); }
-  const cell = cellOf(x, y, z), now = state ? numbers.get(state) : 0;
+  if (!c) { if (!state) return; chunks.set(key, c = { x: x >> 4, y: y >> 4, z: z >> 4, data: NONE, land: null, meshes: [] }); nearKey = -1; }
+  const cell = cellOf(x, y, z), now = state ? numberOf(state) : 0;
   if (c.data[cell] === now) return;
+  if (c.data === NONE) c.data = new Uint16Array(4096);
   if (y === -1) { holes += (now ? 1 : 0) - (c.data[cell] ? 1 : 0); groundAt.set(1e9, 0); }
   c.data[cell] = now;
   dirty.add(key);
+  if (now && (land ? c.land?.[cell] : y < 0) && !mc.bake(state).full) uncover(x, y, z);
   const a = x & 15, b = y & 15, d = z & 15;
   if (a % 15 && b % 15 && d % 15) return;      // no other chunk touches this block
   for (const [dx, dy, dz] of mc.DIR_LIST) { const k = chunkKey(x + dx, y + dy, z + dz); if (chunks.has(k)) dirty.add(k); }
   for (const dx of [-1, 1]) for (const dz of [-1, 1]) { const k = chunkKey(x + dx, y, z + dz); if (k !== key && chunks.has(k)) dirty.add(k); }
 }
+// Shows the land around a place that can be looked through now, and on through caves behind it.
+function uncover(x, y, z) {
+  const todo = [[x, y, z]];
+  for (let i = 0; i < todo.length && i < 4000; i++) for (const d of mc.DIR_LIST) {
+    const [a, b, e] = todo[i].map((n, k) => n + d[k]), key = chunkKey(a, b, e), cell = cellOf(a, b, e);
+    let c = chunks.get(key);
+    if (land) {
+      const n = c?.land ? c.land[cell] : 0;
+      if (!(n & HID) || n === BURIED) continue;
+      c.land[cell] = n - HID;
+      if (!c.data[cell] && !(baked[n - HID] ||= mc.bake(palette[n - HID] || AIR)).full) todo.push([a, b, e]);
+    } else {
+      const s = flat(b);
+      if (!s || c?.data[cell] || c?.land?.[cell]) continue;
+      if (!c) chunks.set(key, c = { x: a >> 4, y: b >> 4, z: e >> 4, data: NONE, land: null, meshes: [] });
+      c.land ||= new Uint16Array(4096);
+      c.land[cell] = numberOf(s);
+      if (b === -1) groundAt.set(1e9, 0);
+    }
+    nearKey = -1; dirty.add(key);
+    for (const f of mc.DIR_LIST) { const k = chunkKey(a + f[0], b + f[1], e + f[2]); if (k !== key && chunks.has(k)) dirty.add(k); }
+  }
+}
 export function saveBlocks() {
   const used = new Map(), data = [], out = [];
-  for (const c of chunks.values()) c.data.forEach((n, i) => {
+  for (const c of chunks.values()) if (c.data !== NONE) c.data.forEach((n, i) => {
     if (!n) return;
     if (!used.has(n)) { used.set(n, out.length); out.push(palette[n]); }
     data.push(c.x * 16 + (i & 15), c.y * 16 + (i >> 8), c.z * 16 + (i >> 4 & 15), used.get(n));
@@ -61,13 +115,52 @@ export function saveBlocks() {
 }
 export function loadBlocks(saved) {
   for (const c of chunks.values()) for (const m of c.meshes) { blockGroup.remove(m); m.geometry.dispose(); }
-  chunks.clear(); dirty.clear(); nearKey = -1; holes = 0; palette = [null]; numbers = new Map();
+  chunks.clear(); dirty.clear(); nearKey = -1; holes = 0; land = false; mc.edges.far.value = 1e6; bottom = DEEP + 1; palette = [null]; numbers = new Map();
   const b = saved?.blocks || [];
   for (let i = 0; i < b.length; i += 4) setBlock(b[i], b[i + 1], b[i + 2], saved.palette[b[i + 3]]);
 }
-export const remeshAll = () => { for (const k of chunks.keys()) dirty.add(k); groundAt.set(1e9, 0); };
+// Puts the land under and around the scene, or takes it away. `first`: it was not there before.
+export function setLand(made, first) {
+  if (!made && !land) return;
+  for (const [key, c] of chunks) { c.land = null; if (c.data === NONE) { for (const m of c.meshes) { blockGroup.remove(m); m.geometry.dispose(); } chunks.delete(key); dirty.delete(key); } }
+  nearKey = -1; land = !!made; mc.edges.far.value = land ? LINES : 1e6; bottom = made ? made.bottom + 1 : DEEP + 1;
+  const o = camera.position, from = (c) => Math.hypot(c.x * 16 + 8 - o.x, c.y * 16 + 8 - o.y, c.z * 16 + 8 - o.z);
+  for (const n of (made?.chunks || []).sort((a, b) => from(a) - from(b))) {
+    const key = chunkKey(n.x * 16, n.y * 16, n.z * 16);
+    let c = chunks.get(key);
+    if (!c) chunks.set(key, c = { x: n.x, y: n.y, z: n.z, data: NONE, land: null, meshes: [] });
+    c.land = n.land;
+    if (n.seen) dirty.add(key);
+  }
+  for (const [key, c] of [...chunks]) if (c.data !== NONE) {
+    dirty.add(key);
+    c.data.forEach((n, i) => { const y = c.y * 16 + (i >> 8); if (n && (land ? c.land?.[i] : y < 0) && !mc.bake(palette[n]).full) uncover(c.x * 16 + (i & 15), y, c.z * 16 + (i >> 4 & 15)); });
+  }
+  nearKey = -1; groundAt.set(1e9, 0); haze(); shade();
+  if (first) rise();
+  stir();
+}
+export function isGround(x, y, z) {
+  const c = chunks.get(chunkKey(x, y, z));
+  if (c && palette[c.data[cellOf(x, y, z)]] === AIR) return false;
+  if (!land) return y < 0;
+  const n = c?.land ? c.land[cellOf(x, y, z)] : 0;
+  // Grass and flowers have no faces against other blocks: things are placed through them.
+  return n >= HID || (n > 0 && (baked[n] ||= mc.bake(palette[n])).quads.some((q) => q.cull >= 0));
+}
+// Out of a hill, and up until the scene can be seen.
+function rise() {
+  const goal = new THREE.Vector3(0.5, 1.5, 0.5), at = camera.position, blocked = () => {
+    const way = goal.clone().sub(at), far = way.length(), hit = castBlocks(new THREE.Ray(at.clone(), way.normalize()), far);
+    return isGround(Math.floor(at.x), Math.floor(at.y), Math.floor(at.z)) || (hit && hit.ground && hit.distance < far - 3);
+  };
+  if (at.distanceTo(goal) > 40 || !blocked()) return;
+  for (let i = 0; i < 40 && blocked(); i++) at.y += 1.5;
+  lookAt(goal);
+}
+export const remeshAll = () => { for (const [k, c] of chunks) if (c.data !== NONE || c.meshes.length) dirty.add(k); groundAt.set(1e9, 0); };
 export function* allBlocks() {
-  for (const c of chunks.values()) for (let i = 0; i < 4096; i++) if (c.data[i]) yield [c.x * 16 + (i & 15), c.y * 16 + (i >> 8), c.z * 16 + (i >> 4 & 15), palette[c.data[i]]];
+  for (const c of chunks.values()) if (c.data !== NONE) for (let i = 0; i < 4096; i++) if (c.data[i] && palette[c.data[i]] !== AIR) yield [c.x * 16 + (i & 15), c.y * 16 + (i >> 8), c.z * 16 + (i >> 4 & 15), palette[c.data[i]]];
 }
 
 // What each number of the palette looks like, kept while chunks are built.
@@ -75,24 +168,26 @@ let baked = [];
 function bakedAt(x, y, z) {
   const key = chunkKey(x, y, z);
   if (key !== nearKey) { nearKey = key; nearChunk = chunks.get(key); }
-  const n = nearChunk ? nearChunk.data[cellOf(x, y, z)] : 0;
-  return n ? baked[n] ||= mc.bake(palette[n]) : null;
+  if (!nearChunk) return null;
+  const i = cellOf(x, y, z), n = nearChunk.data[i] || (nearChunk.land ? nearChunk.land[i] : 0);
+  return n >= HID ? HIDDEN : n ? baked[n] ||= mc.bake(palette[n]) : null;
 }
-const fullAt = (x, y, z) => { const b = bakedAt(x, y, z); return b ? b.full : y < 0; };
+const fullAt = (x, y, z) => { const b = bakedAt(x, y, z); return b ? b.full : y < 0 && !land; };
 
 function mesh(key) {
   const c = chunks.get(key);
   for (const m of c.meshes) { blockGroup.remove(m); m.geometry.dispose(); }
   c.meshes = [];
-  const parts = [newPart(), newPart()];
+  const parts = [newPart(), newPart(), newPart()];
   for (let i = 0; i < 4096; i++) {
-    if (!c.data[i]) continue;
+    const n = c.data[i] || (c.land ? c.land[i] : 0);
+    if (!n || n >= HID) continue;
     const x = c.x * 16 + (i & 15), y = c.y * 16 + (i >> 8), z = c.z * 16 + (i >> 4 & 15);
-    const b = baked[c.data[i]] ||= mc.bake(palette[c.data[i]]), part = parts[b.translucent() ? 1 : 0];
+    const b = baked[n] ||= mc.bake(palette[n]), part = parts[b.translucent() ? 1 : b.full ? 2 : 0];
     for (const q of b.quads) {
       if (q.cull >= 0) {
         const d = mc.DIR_LIST[q.cull], other = bakedAt(x + d[0], y + d[1], z + d[2]);
-        if (other ? other.full || (b.same && other.id === b.id) : y + d[1] < 0 && d[1] < 0) continue;
+        if (other ? other.full || ((b.same || (land && b.leaves)) && other.id === b.id) : !land && y + d[1] < 0) continue;
       }
       const at = part.position.length / 3, shades = [];
       for (let v = 0; v < 4; v++) {
@@ -126,20 +221,33 @@ function mesh(key) {
     const g = new THREE.BufferGeometry();
     for (const [name, size] of [["position", 3], ["normal", 3], ["uv", 2], ["layer", 1], ["cell", 3], ["color", 3], ["rim", 4]]) g.setAttribute(name, new THREE.Float32BufferAttribute(p[name], size));
     g.setIndex(p.index);
-    const m = new THREE.Mesh(g, i ? mc.clear : mc.solid);
-    m.customDepthMaterial = mc.depth;
-    m.castShadow = !i; m.receiveShadow = true;
-    m.renderOrder = i;
+    const m = new THREE.Mesh(g, [mc.solid, mc.clear, mc.whole][i]);
+    m.customDepthMaterial = i === 2 ? mc.depthWhole : mc.depth;
+    m.castShadow = i !== 1; m.receiveShadow = true;
+    m.renderOrder = i === 1 ? 1 : 0;
     m.matrixAutoUpdate = false;
+    m.userData.kind = i;
     blockGroup.add(m);
     c.meshes.push(m);
   });
+  if (land) nearOrFar(c);
   shade();
+}
+// Lines around the blocks of the land are drawn up to here; farther away they would only flicker.
+const LINES = 64;
+const seenFrom = new THREE.Vector3(1e9, 0, 0);
+function nearOrFar(c) {
+  const o = camera.position, far = land && Math.hypot(c.x * 16 + 8 - o.x, c.y * 16 + 8 - o.y, c.z * 16 + 8 - o.z) > LINES + 14, unlit = far || Math.hypot(c.x * 16 + 8 - o.x, c.z * 16 + 8 - o.z) > 66;
+  for (const m of c.meshes) {
+    m.receiveShadow = !unlit;              // shadows do not reach that far either
+    if (m.userData.kind !== 1) m.material = m.userData.kind ? (far ? mc.farWhole : mc.whole) : far ? mc.farSolid : mc.solid;
+  }
 }
 const newPart = () => ({ position: [], normal: [], uv: [], layer: [], cell: [], color: [], rim: [], index: [] });
 
-// Which block a ray meets first, as the game steps through cells. The ground counts too.
-export function castBlocks(ray, reach = 160, skip = null) {
+// Which block a ray meets first, as the game steps through cells. The ground counts too. With
+// `plants` so does the grass that grows on it, which is otherwise built through.
+export function castBlocks(ray, reach = 160, skip = null, plants = false) {
   const o = ray.origin, d = ray.direction, cell = [Math.floor(o.x), Math.floor(o.y), Math.floor(o.z)];
   const from = [o.x, o.y, o.z], dir = [d.x, d.y, d.z], step = dir.map(Math.sign);
   const delta = dir.map((n) => n ? Math.abs(1 / n) : Infinity);
@@ -147,10 +255,10 @@ export function castBlocks(ray, reach = 160, skip = null) {
   let t = 0, axis = -1;
   while (t < reach) {
     const state = skip?.(...cell) ? null : getBlock(...cell);
-    if (axis >= 0 && (state || cell[1] === -1)) {
+    if (axis >= 0 && (state || ((land || cell[1] < 0) && (isGround(...cell) || (plants && blockAt(...cell)))))) {
       const normal = [0, 0, 0];
       normal[axis] = -step[axis];
-      return { cell: [...cell], normal, state, ground: !state, distance: t, point: o.clone().addScaledVector(d, t) };
+      return { cell: [...cell], normal, state: state || landAt(...cell), ground: !state, distance: t, point: o.clone().addScaledVector(d, t) };
     }
     axis = next[0] < next[1] ? (next[0] < next[2] ? 0 : 2) : next[1] < next[2] ? 1 : 2;
     t = next[axis]; next[axis] += delta[axis]; cell[axis] += step[axis];
@@ -160,22 +268,24 @@ export function castBlocks(ray, reach = 160, skip = null) {
 
 // Ground -----------------------------------------------------------------------------------
 
-let ground, plain;
+let ground, plain, whole_, around;
 const groundAt = new THREE.Vector2(1e9, 0);
 function buildGround() {
   if (ground) { scene.remove(ground, plain); ground.dispose(); }
   const grass = mc.defaultState("grass_block"), size = NEAR_GROUND * 2;
   ground = new THREE.InstancedMesh(mc.geometryOf(grass, false), mc.solid, size * size);
   ground.receiveShadow = true; ground.frustumCulled = false;
-  const top = mc.bake(grass).quads.find((q) => q.normal[1] > 0.9), g = new THREE.PlaneGeometry(900, 900);
-  g.rotateX(-Math.PI / 2);
-  const uv = g.attributes.uv;
-  for (let i = 0; i < 4; i++) uv.setXY(i, uv.getX(i) * 900, uv.getY(i) * 900);
-  g.setAttribute("layer", new THREE.Float32BufferAttribute(Array(4).fill(top.layer), 1));
-  g.setAttribute("cell", new THREE.Float32BufferAttribute(Array(4).fill([5e4, 0, 5e4]).flat(), 3));
-  g.setAttribute("color", new THREE.Float32BufferAttribute(Array(4).fill(top.tint).flat(), 3));
-  g.setAttribute("rim", new THREE.Float32BufferAttribute([0, 0, -1, 0, 900, 0, -1, 0, 0, 900, -1, 0, 900, 900, -1, 0], 4));      // a line at every whole block
-  plain = new THREE.Mesh(g, mc.solid);
+  const top = mc.bake(grass).quads.find((q) => q.normal[1] > 0.9), F = 450, N = NEAR_GROUND;
+  const sheet = (parts) => {
+    const g = new THREE.BufferGeometry(), at = parts.flatMap(([a, b, c, d]) => [[a, b], [a, d], [c, d], [c, b]]);
+    const set = (name, size, f) => g.setAttribute(name, new THREE.Float32BufferAttribute(at.flatMap(f), size));
+    set("position", 3, ([x, z]) => [x, 0, z]); set("normal", 3, () => [0, 1, 0]); set("uv", 2, ([x, z]) => [x + F, F - z]); set("layer", 1, () => [top.layer]);
+    set("cell", 3, () => [5e4, 0, 5e4]); set("color", 3, () => top.tint); set("rim", 4, ([x, z]) => [x + F, z + F, -1, 0]);      // a line at every whole block
+    g.setIndex(parts.flatMap((_, i) => [0, 1, 2, 0, 2, 3].map((n) => i * 4 + n)));
+    return g;
+  };
+  whole_ = sheet([[-F, -F, F, F]]); around = sheet([[-F, -F, F, -N], [-F, N, F, F], [-F, -N, -N, N], [N, -N, F, N]]);      // all of it, or what lies beyond the separate blocks
+  plain = new THREE.Mesh(whole_, mc.solid);
   plain.frustumCulled = false; plain.visible = false; plain.receiveShadow = true;
   scene.add(ground, plain);
   groundAt.set(1e9, 0);
@@ -183,8 +293,10 @@ function buildGround() {
 // Separate blocks of grass are only needed while they move, or where a block is sunk among them.
 // Otherwise the ground is one flat piece.
 function moveGround() {
+  if (land) { ground.visible = plain.visible = false; return; }
   const whole = mc.wave.reveal.value < 5000 || mc.wave.ripple.value > -100;
   ground.visible = whole || holes > 0;
+  plain.geometry = ground.visible ? around : whole_;
   plain.visible = !ground.visible || mc.wave.reveal.value > NEAR_GROUND + 25;
   plain.position.set(Math.round(camera.position.x / 8) * 8, ground.visible ? -0.02 : 0, Math.round(camera.position.z / 8) * 8);
   if (!ground.visible) return;
@@ -194,7 +306,7 @@ function moveGround() {
   const m = new THREE.Matrix4();
   let i = 0;
   for (let a = -NEAR_GROUND; a < NEAR_GROUND; a++) for (let b = -NEAR_GROUND; b < NEAR_GROUND; b++) {
-    m.makeTranslation(x + a, getBlock(x + a, -1, z + b) ? -500 : -1, z + b);
+    m.makeTranslation(x + a, bakedAt(x + a, -1, z + b) ? -500 : -1, z + b);
     ground.setMatrixAt(i++, m);
   }
   ground.instanceMatrix.needsUpdate = true;
@@ -264,12 +376,16 @@ function paintSky(k) {
   clouds.material.opacity = 0.72 * look.cloud; clouds.visible = look.cloud > 0.02;
 }
 const sunWay = new THREE.Vector3(0, 1, 0);
+function haze() {                        // the land ends sooner than flat grass, so the haze is nearer too
+  const clear = app.settings.haze === false;
+  scene.fog.near = clear ? 280 : land ? 50 : 60; scene.fog.far = clear ? 440 : land ? 125 : 190;
+  clouds.position.y = land ? 60 : 0;
+}
 on("look", () => {
   const s = app.settings;
   mc.edges.power.value = s.edges ?? 0.35; mc.edges.width.value = s.contrast ? 1.6 : 1;
   setThick(s.thick || 1);
-  const clear = s.haze === false;
-  scene.fog.near = clear ? 280 : 60; scene.fog.far = clear ? 440 : 190;
+  haze();
   if (turned === 1 && ground) paintSky(1);
   stir();
 });
@@ -298,7 +414,7 @@ function moveBits(dt) {
   for (let i = flying.length - 1; i >= 0; i--) {
     const f = flying[i];
     f.life -= dt; f.v.y -= 14 * dt; f.at.addScaledVector(f.v, dt);
-    if (f.at.y < 0.03) { f.at.y = 0.03; f.v.set(0, 0, 0); }
+    if (!land && f.at.y < 0.03) { f.at.y = 0.03; f.v.set(0, 0, 0); }
     if (f.life <= 0) flying.splice(i, 1);
   }
   for (let i = 0; i < BITS; i++) {
@@ -402,7 +518,7 @@ function moveCamera(dt) {
     camera.position.lerpVectors(flight.from, flight.to, 1 - (1 - flight.t) ** 4);
     if (flight.t === 1) flight = null;
   }
-  camera.position.y = clamp(camera.position.y, 0.2, 260);
+  camera.position.y = clamp(camera.position.y, land ? bottom : 0.2, 260);
   wind(clamp((speed.length() - 2) / 26, 0, 1));
   wide.target = (app.settings.view || 70) + (calm() ? 0 : clamp(speed.length() * 0.35, 0, 12));
   const f = wide.step(dt);
@@ -439,9 +555,14 @@ function adapt(dt) {
   }
   paced += (dt - paced) * 0.08;
   if (tries > 6) return;
-  slow = dt > 0.026 ? slow + 1 : Math.max(0, slow - 0.5); quick = dt < 0.0185 ? quick + 1 : 0;
+  slow = dt > (land ? 0.0205 : 0.026) ? slow + 1 : Math.max(0, slow - 0.5); quick = dt < 0.0185 ? quick + 1 : 0;
   if (slow > 45 && ratio > sharp * 0.55) { trial = { ratio, before: paced, sum: 0, n: 0 }; renderer.setPixelRatio(Math.max(sharp * 0.55, ratio * 0.82)); slow = quick = 0; tries++; }
   else if (quick > 900 && ratio < sharp && ratio >= sharp * 0.5 && tries < 6) { renderer.setPixelRatio(Math.min(sharp, ratio / 0.82)); quick = 0; }
+}
+// Shadows are drawn around this height, which changes in large steps so that they stay calm.
+function landBelow(x, y, z) {
+  for (let h = Math.floor(y); h > Math.max(bottom, y - 60); h--) if (isGround(Math.floor(x), h, Math.floor(z))) return Math.round(h / 8) * 8;
+  return Math.round((y - 60) / 8) * 8;
 }
 const size = new THREE.Vector2(), ahead = new THREE.Vector3(), middle = new THREE.Vector3();
 export function reveal() {
@@ -473,15 +594,17 @@ function frame(now) {
   moveGround();
   if (dirty.size) { baked = []; const begun = performance.now(); for (const key of dirty) { mesh(key); dirty.delete(key); if (performance.now() - begun > 7) break; } }
   sky.position.copy(camera.position);
+  // With land there is much to cast shadows: they follow in larger steps, and not when only looking around.
   clouds.position.x = (time * 0.7) % 234;
-  const px = 76 / 2048 * 128, wasX = middle.x, wasZ = middle.z;
-  middle.copy(camera.position).add(camera.getWorldDirection(ahead).multiplyScalar(16)); middle.y = 0;
+  const px = 76 / 2048 * (land ? 256 : 128), wasX = middle.x, wasZ = middle.z;
+  middle.copy(camera.position).add(camera.getWorldDirection(ahead).multiplyScalar(land ? 0 : 16)); middle.y = land ? landBelow(middle.x, camera.position.y, middle.z) : 0;
   middle.x = Math.round(middle.x / px) * px; middle.z = Math.round(middle.z / px) * px;
   sun.target.position.copy(middle); sun.position.copy(middle).addScaledVector(sunWay, 95);
+  if (land && seenFrom.distanceToSquared(camera.position) > 16) { seenFrom.copy(camera.position); for (const c of chunks.values()) if (c.meshes.length) nearOrFar(c); }
   moveBits(dt);
   setPixel(camera, ht);
   for (const f of frames) f(dt, time);
-  if (stale || middle.x !== wasX || middle.z !== wasZ || now - shaded > (rest ? 400 : 110)) { sun.shadow.needsUpdate = true; shaded = now; stale = false; }
+  if (stale || middle.x !== wasX || middle.z !== wasZ || now - shaded > (rest ? 400 : land ? 500 : 110)) { sun.shadow.needsUpdate = true; shaded = now; stale = false; }
   renderer.render(scene, camera);
 }
 

@@ -6,7 +6,7 @@ import * as mc from "./mc.js";
 import { flipEdges } from "./look.js";
 import * as W from "./world.js";
 import * as S from "./stage.js";
-import { TYPES, BLOCK, TRAITS, defaults, isBlock, namesIn } from "./components.js";
+import { TYPES, BLOCK, KIND, TRAITS, defaults, isBlock, isKind, namesIn } from "./components.js";
 import { Outline, cellEdges } from "./outline.js";
 import { openWires } from "./wires.js";
 import { drop as dropThing } from "./drops.js";
@@ -18,7 +18,7 @@ const TONES = { select: 0.8, build: 0.9, box: 1, brush: 1.1, line: 1.2, extrude:
 
 const past = [], future = [];
 let recording = null;
-const parts = () => JSON.stringify({ components: app.scene.components, links: app.scene.links, content: app.scene.content, variables: app.scene.variables, marks: app.scene.marks });
+const parts = () => JSON.stringify({ components: app.scene.components, links: app.scene.links, content: app.scene.content, variables: app.scene.variables, marks: app.scene.marks, types: app.scene.types });
 
 export const save = debounce(async () => {
   if (!app.scene) return;
@@ -36,12 +36,14 @@ export const save = debounce(async () => {
 const touched = () => { $("#saved").textContent = "…"; save(); };
 
 export function begin() { recording ||= { before: parts(), blocks: new Map() }; }
-// Blocks that are gone take their marks and their wires along.
+// Blocks that are gone take their marks and their wires along. A block of the land that got any
+// becomes one of the scene's own, or the game would not know what to put back.
 function prune() {
   const { marks, links } = app.scene, ends = new Set(links.flatMap((l) => [l.from, l.to]).filter((i) => i && isBlock(i)));
   if (!ends.size && !Object.keys(marks).length) return;
+  for (const key of new Set([...Object.keys(marks), ...[...ends].map((i) => i.slice(1))])) if (!recording.blocks.has(key)) { const c = cellOf(key), s = !W.rawBlock(...c) && W.landAt(...c); if (s) putOne(...c, s); }
   const gone = new Set();
-  for (const [key, [, now]] of recording.blocks) if (!now) { if (ends.has("@" + key)) gone.add("@" + key); delete marks[key]; }
+  for (const [key, [, now]] of recording.blocks) if (!now || now === W.AIR) { if (ends.has("@" + key)) gone.add("@" + key); delete marks[key]; }
   if (gone.size) app.scene.links = links.filter((l) => !gone.has(l.from) && !gone.has(l.to));
 }
 export function finish() {
@@ -64,7 +66,7 @@ function replay(entry, back) {
   // Scripts were written for the variables as they were.
   app.scene.variables.forEach((v, i) => { const o = had[i]; if (o && had.length === app.scene.variables.length && (o.name !== v.name || o.type !== v.type || o.each !== v.each)) setTimeout(() => emit("variable-changed", o.name, v.name)); });
   for (const [key, [old, now]] of entry.blocks) W.setBlock(...key.split(",").map(Number), back ? old : now);
-  for (const k of [...chosen]) if (!W.getBlock(...k.split(",").map(Number))) chosen.delete(k);
+  for (const k of [...chosen]) if (!W.blockAt(...k.split(",").map(Number))) chosen.delete(k);
   S.sync(); touched(); emit("scene"); emit("selection");
 }
 export function undo() { if (recording) return; const e = past.pop(); if (!e) { blip("nothing"); return toast("Nothing to undo"); } future.push(e); replay(e, true); blip("undo"); }
@@ -72,8 +74,9 @@ export function redo() { if (recording) return; const e = future.pop(); if (!e) 
 export const forget = () => { past.length = future.length = 0; recording = null; };
 
 function putOne(x, y, z, state) {
-  if (y < 0) return;
-  const key = `${x},${y},${z}`, old = W.getBlock(x, y, z), kept = recording.blocks.get(key);
+  if (y < W.bottom) return;
+  if (!state && W.landAt(x, y, z)) state = W.AIR;          // the land does not close over it again
+  const key = `${x},${y},${z}`, old = W.rawBlock(x, y, z), kept = recording.blocks.get(key);
   if (old === state) return;
   recording.blocks.set(key, [kept ? kept[0] : old, state]);
   W.setBlock(x, y, z, state);
@@ -105,7 +108,7 @@ function connect(x, y, z) {               // fences, panes, and walls reach for 
   if (!s || !/fence|pane|bars|_wall\b|_wall\[/.test(s) || /gate/.test(s)) return;
   const { id, props } = mc.parseState(s), wall = id.endsWith("_wall");
   for (const [side, d] of Object.entries(SIDES)) {
-    const other = W.getBlock(x + d[0], y + d[1], z + d[2]), kind = id.replace(/^.*_/, "");
+    const other = W.blockAt(x + d[0], y + d[1], z + d[2]), kind = id.replace(/^.*_/, "");
     const joins = !!other && (mc.bake(other).full || mc.parseState(other).id.endsWith(kind) || /fence_gate/.test(other) || (/pane|bars|_wall/.test(id) && /pane|bars|_wall/.test(other)));
     props[side] = wall ? (joins ? "low" : "none") : String(joins);
   }
@@ -148,25 +151,32 @@ let anchor = null;
 // how: "only" these, "add" them, or "toggle" them.
 export function chooseBlocks(cells, how = "only") {
   if (how === "only") { S.selected.clear(); chosen.clear(); }
-  for (const c of cells) { const k = c.join(); how === "toggle" && chosen.has(k) ? chosen.delete(k) : W.getBlock(...c) && chosen.add(k); }
+  for (const c of cells) { const k = c.join(); how === "toggle" && chosen.has(k) ? chosen.delete(k) : W.blockAt(...c) && chosen.add(k); }
   if (cells.length) anchor = cells.at(-1);
   blip(cells.length > 1 ? "many" : "select", 0.8); holdGizmo(); emit("selection");
 }
 // Everything of one kind that hangs together with a block.
 export function alike(cell) {
-  const id = mc.parseState(W.getBlock(...cell)).id, seen = new Set([cell.join()]), todo = [cell], out = [];
+  const id = mc.parseState(W.blockAt(...cell)).id, seen = new Set([cell.join()]), todo = [cell], out = [];
   while (todo.length && out.length < 5000) {
     const c = todo.pop();
     out.push(c);
-    for (const d of mc.DIR_LIST) { const n = c.map((v, i) => v + d[i]), k = n.join(), s = W.getBlock(...n); if (s && !seen.has(k) && mc.parseState(s).id === id) { seen.add(k); todo.push(n); } }
+    for (const d of mc.DIR_LIST) { const n = c.map((v, i) => v + d[i]), k = n.join(), s = W.blockAt(...n); if (s && !seen.has(k) && mc.parseState(s).id === id) { seen.add(k); todo.push(n); } }
   }
   return out;
 }
 export function setProperty(key, value) {
-  change(() => put(chosenCells(), (...c) => { const { id, props } = mc.parseState(W.getBlock(...c)); return key in mc.propertiesOf(id) ? mc.formatState(id, { ...props, [key]: value }) : undefined; }));
+  change(() => put(chosenCells(), (...c) => { const { id, props } = mc.parseState(W.blockAt(...c)); return key in mc.propertiesOf(id) ? mc.formatState(id, { ...props, [key]: value }) : undefined; }));
   emit("selection");
 }
 export function replaceChosen(id) { const s = mc.defaultState(id); change(() => put(chosenCells(), s)); placed(id); emit("selection"); }
+
+// What is different about a kind of block, everywhere. Without a value it is as usual again.
+export const kindOf = (id) => app.scene.types[id] || {};
+export function setKind(id, key, value) {
+  change(() => { const now = { ...app.scene.types[id] }; if (value === "" || value === null || value === false) delete now[key]; else now[key] = value; if (Object.keys(now).length) app.scene.types[id] = now; else delete app.scene.types[id]; });
+}
+export function resetKind(id) { change(() => { delete app.scene.types[id]; app.scene.links = app.scene.links.filter((l) => l.from !== "#" + id); }); blip("undo"); }
 
 // Traits: what blocks can be besides what they are, such as protected.
 export const marksOf = (cell) => app.scene.marks[cell.join()] || {};
@@ -177,9 +187,9 @@ export function mark(cells, trait, on_ = true) {
 
 // Moves the selected blocks, or puts copies there, with their traits and wires. Within a change.
 function shift(d, twin = false) {
-  const cells = chosenCells(), was = cells.map((c) => W.getBlock(...c)), to = cells.map((c) => c.map((n, i) => n + d[i])), marks = app.scene.marks, moved = {};
+  const cells = chosenCells(), was = cells.map((c) => W.blockAt(...c)), to = cells.map((c) => c.map((n, i) => n + d[i])), marks = app.scene.marks, moved = {};
   if (!cells.length) return true;
-  if (to.some((c) => c[1] < 0)) return false;
+  if (to.some((c) => c[1] < W.bottom)) return false;
   const ids = new Map(cells.map((c, i) => ["@" + c.join(), "@" + to[i].join()]));
   cells.forEach((c, i) => { const k = c.join(); if (marks[k]) { moved[to[i].join()] = { ...marks[k] }; if (!twin) delete marks[k]; } });
   Object.assign(marks, moved);
@@ -195,8 +205,8 @@ export function remove() {
   if (!S.selected.size && !chosen.size) return;
   const gone = new Set(S.selected), cells = chosenCells();
   for (const id of gone) { const c = find(id); W.burst(c.pos[0] - 0.5, c.pos[1], c.pos[2] - 0.5, null, 12); }
-  cells.slice(0, 12).forEach((c) => W.burst(...c, W.getBlock(...c), cells.length > 3 ? 5 : 14));
-  if (cells.length) broken(W.getBlock(...cells[0]));
+  cells.slice(0, 12).forEach((c) => W.burst(...c, W.blockAt(...c), cells.length > 3 ? 5 : 14));
+  if (cells.length) broken(W.blockAt(...cells[0]));
   change(() => {
     put(cells, null);
     app.scene.components = app.scene.components.filter((c) => !gone.has(c.id));
@@ -209,7 +219,7 @@ let clipboard = null;
 export function copy() {
   if (chosen.size) {
     const cells = chosenCells(), low = [0, 1, 2].map((i) => Math.min(...cells.map((c) => c[i]))), high = [0, 1, 2].map((i) => Math.max(...cells.map((c) => c[i])));
-    clipboard = null; pasted = { size: high.map((n, i) => n - low[i] + 1), blocks: cells.map((c) => [c.map((n, i) => n - low[i]), W.getBlock(...c), app.scene.marks[c.join()]]) };
+    clipboard = null; pasted = { size: high.map((n, i) => n - low[i] + 1), blocks: cells.map((c) => [c.map((n, i) => n - low[i]), W.blockAt(...c), app.scene.marks[c.join()]]) };
     blip("copy"); return toast(`Copied ${cells.length} ${cells.length === 1 ? "block" : "blocks"}`);
   }
   if (!S.selected.size) return;
@@ -258,7 +268,8 @@ export const functionList = () => app.project.functions.filter((f) => f.name !==
 
 // What stands at the end of a wire: a component, or a block, whose name is its place.
 export function describe(id) {
-  if (isBlock(id)) { const s = W.getBlock(...cellOf(id.slice(1))); return { id, name: s ? mc.nameOf(s) : "A block that is gone", where: id.slice(1).replaceAll(",", " "), type: BLOCK, icon: s ? mc.parseState(s).id : "barrier" }; }
+  if (isKind(id)) return { id, name: `Every ${mc.nameOf(id.slice(1))}`, type: KIND, icon: id.slice(1) };
+  if (isBlock(id)) { const s = W.blockAt(...cellOf(id.slice(1))); return { id, name: s ? mc.nameOf(s) : "A block that is gone", where: id.slice(1).replaceAll(",", " "), type: BLOCK, icon: s ? mc.parseState(s).id : "barrier" }; }
   const c = find(id);
   return c && { id, name: c.name, type: TYPES[c.type], icon: TYPES[c.type].icon };
 }
@@ -287,10 +298,10 @@ gizmo.addEventListener("objectChange", () => {
   if (!grabbed) return;
   // Blocks go whole steps, and take components that are selected with them.
   const grid = grabbed.low ? 1 : 0.5, d = pivot.position.clone().sub(grabbed.at).toArray().map((n) => Math.round(n / grid) * grid);
-  if (grabbed.low) d[1] = Math.max(d[1], -grabbed.low[1]);
+  if (grabbed.low) d[1] = Math.max(d[1], W.bottom - grabbed.low[1]);
   pivot.position.copy(grabbed.at).add(new THREE.Vector3(...d));
   steps = d;
-  for (const [id, old] of grabbed.old) find(id).pos = [old[0] + d[0], Math.max(0, old[1] + d[1]), old[2] + d[2]];
+  for (const [id, old] of grabbed.old) find(id).pos = [old[0] + d[0], Math.max(W.bottom, old[1] + d[1]), old[2] + d[2]];
   if (grabbed.told !== d.join()) { grabbed.told = d.join(); blip("notch"); }
   if (grabbed.low) { showFrame(grabbed.low.map((n, i) => n + d[i]), grabbed.high.map((n, i) => n + d[i]), "--second"); readout(d.join(" ")); }
   S.sync();
@@ -367,8 +378,8 @@ on("selection", drawChosen); on("scene", () => { drawChosen(); drawMarks(); });
 on("marks", () => { paintLines(); drawMarks(); }); on("theme", paintLines); on("look", paintLines);
 const hoverBlock = (cell, color) => { if (!cell) return hoverLines.hide(); hoverLines.box(cell.map((n) => n - 0.012), cell.map((n) => n + 1.012)); };
 // The component or the block under the pointer, by the name wires use.
-function aimed() {
-  const c = S.castComponents(W.rayAt(pointer.x, pointer.y)), b = cast();
+function aimed(plants) {
+  const c = S.castComponents(W.rayAt(pointer.x, pointer.y)), b = cast(null, plants);
   if (c && (!b || c.distance < b.distance + 0.9)) return { id: c.id, component: true, hit: b };
   return b?.state ? { id: "@" + b.cell.join(), cell: b.cell, hit: b } : { hit: b };
 }
@@ -394,7 +405,7 @@ function showFrame(a, b, color = "--mark") {
   if (frameColor !== color) { frameColor = color; frameLines.color(new THREE.Color(tint(color))); }
   frameLines.box(low.map((n) => n - 0.01), high.map((n) => n + 0.01));
 }
-export const cast = (skip) => W.castBlocks(W.rayAt(pointer.x, pointer.y).ray, 220, skip);
+export const cast = (skip, plants) => W.castBlocks(W.rayAt(pointer.x, pointer.y).ray, 220, skip, plants);
 const beside = (hit) => hit.cell.map((n, i) => n + hit.normal[i]);
 const replaces = (hit) => hit.state && /^minecraft:(short_grass|tall_grass|fern|water|lava|snow\b)/.test(hit.state);
 const target = (hit) => replaces(hit) ? hit.cell : beside(hit);
@@ -404,7 +415,7 @@ export function standing(hit) {                   // where a component would sta
   const p = hit.point;
   if (hit.normal[1] > 0) return [Math.floor(p.x * 2 + 0.5) / 2, hit.cell[1] + 1, Math.floor(p.z * 2 + 0.5) / 2].map((n, i) => i === 1 ? n : settings.fine ? n : Math.floor(p.getComponent(i)) + 0.5);
   const c = beside(hit);
-  return [c[0] + 0.5, Math.max(0, c[1]), c[2] + 0.5];
+  return [c[0] + 0.5, Math.max(W.bottom, c[1]), c[2] + 0.5];
 }
 
 export function useThing(thing, hit) {
@@ -463,13 +474,13 @@ const region = (a, b) => { const out = [], lo = a.map((n, i) => Math.min(n, b[i]
 function ball(c, r = settings.radius - 0.5) {
   const out = [], n = Math.ceil(r);
   for (let x = -n; x <= n; x++) for (let y = -n; y <= n; y++) for (let z = -n; z <= n; z++) if (settings.brushShape === "cube" || x * x + y * y + z * z <= r * r + 0.3) out.push([c[0] + x, c[1] + y, c[2] + z]);
-  return out.filter((p) => p[1] >= 0);
+  return out.filter((p) => p[1] >= W.bottom);
 }
 function lineCells(a, b, thick = settings.thick) {
   const n = Math.max(...a.map((v, i) => Math.abs(v - b[i])), 1), out = new Map(), r = (thick - 1) / 2;
   for (let i = 0; i <= n; i++) {
     const c = a.map((v, k) => Math.round(v + (b[k] - v) * i / n));
-    for (let x = -Math.floor(r); x <= Math.ceil(r); x++) for (let y = -Math.floor(r); y <= Math.ceil(r); y++) for (let z = -Math.floor(r); z <= Math.ceil(r); z++) if (c[1] + y >= 0) out.set(`${c[0] + x},${c[1] + y},${c[2] + z}`, [c[0] + x, c[1] + y, c[2] + z]);
+    for (let x = -Math.floor(r); x <= Math.ceil(r); x++) for (let y = -Math.floor(r); y <= Math.ceil(r); y++) for (let z = -Math.floor(r); z <= Math.ceil(r); z++) if (c[1] + y >= W.bottom && !W.isGround(c[0] + x, c[1] + y, c[2] + z)) out.set(`${c[0] + x},${c[1] + y},${c[2] + z}`, [c[0] + x, c[1] + y, c[2] + z]);
   }
   return [...out.values()];
 }
@@ -480,8 +491,9 @@ function face(hit) {
     const c = todo.pop(), k = c.join();
     if (seen.has(k)) continue;
     seen.add(k);
-    const s = W.getBlock(...c);
-    if (!s || mc.parseState(s).id !== id || W.getBlock(...c.map((n, i) => n + hit.normal[i]))) continue;
+    if (hit.ground && c.some((n, i) => Math.abs(n - hit.cell[i]) > 4)) continue;      // the land goes on and on
+    const s = W.blockAt(...c), over = c.map((n, i) => n + hit.normal[i]);
+    if (!s || mc.parseState(s).id !== id || W.getBlock(...over) || W.isGround(...over)) continue;
     out.push(c);
     for (let i = 0; i < 3; i++) if (i !== axis) for (const d of [-1, 1]) todo.push(c.map((n, k2) => k2 === i ? n + d : n));
   }
@@ -491,10 +503,10 @@ function smooth(c) {
   const r = settings.radius, changes = [];
   for (const p of ball(c, r)) {
     let n = 0; const kinds = {};
-    for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) { const s = W.getBlock(p[0] + x, p[1] + y, p[2] + z); if (s || p[1] + y < 0) n++; if (s) kinds[s] = (kinds[s] || 0) + 1; }
+    for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) { const s = W.getBlock(p[0] + x, p[1] + y, p[2] + z); if (s || W.isGround(p[0] + x, p[1] + y, p[2] + z)) n++; if (s) kinds[s] = (kinds[s] || 0) + 1; }
     const now = W.getBlock(...p);
     if (now && n < 13) changes.push([p, null]);
-    else if (!now && n > 14 && Object.keys(kinds).length) changes.push([p, Object.entries(kinds).sort((a, b) => b[1] - a[1])[0][0]]);
+    else if (!now && !W.isGround(...p) && n > 14 && Object.keys(kinds).length) changes.push([p, Object.entries(kinds).sort((a, b) => b[1] - a[1])[0][0]]);
   }
   for (const [p, s] of changes) put([p], s);
 }
@@ -514,9 +526,14 @@ function onPlane(origin, axis) {
   return [0, 1, 2].map((i) => i === axis ? origin[i] : Math.floor(p.getComponent(i)));
 }
 
-// The blocks in a rectangle of the screen that can be seen from here.
-function seenIn(x0, y0, x1, y1) {
+// The blocks in a rectangle of the screen that can be seen from here: the scene's, or the land's.
+function seenIn(x0, y0, x1, y1, land = false) {
   const eye = W.camera.position, found = [], p = new THREE.Vector3();
+  if (land) {                              // the land is large: ask what can be seen, spot by spot
+    const r = canvas.getBoundingClientRect(), step = Math.max(4, Math.sqrt((x1 - x0) * (y1 - y0) / 9000)), all = new Map();
+    for (let x = x0 + step / 2; x < x1; x += step) for (let y = y0 + step / 2; y < y1; y += step) { const hit = W.castBlocks(W.rayAt(x + r.x, y + r.y).ray, 120, null, true); if (hit?.state) all.set(hit.cell.join(), hit.cell); }
+    return [...all.values()];
+  }
   for (const [x, y, z] of W.allBlocks()) {
     if (!mc.DIR_LIST.some(([a, b, c]) => { const s = W.getBlock(x + a, y + b, z + c); return !s || !mc.bake(s).full; })) continue;
     const s = W.toScreen(p.set(x + 0.5, y + 0.5, z + 0.5));
@@ -536,7 +553,7 @@ function seenIn(x0, y0, x1, y1) {
 const makers = {
   select: {
     down(e) {
-      const c = settings.picks !== "blocks" && S.castComponents(W.rayAt(pointer.x, pointer.y)), b = cast(), more = e.ctrlKey || e.metaKey || e.shiftKey;
+      const c = settings.picks !== "blocks" && S.castComponents(W.rayAt(pointer.x, pointer.y)), b = cast(null, true), more = e.ctrlKey || e.metaKey || e.shiftKey;
       hoverBlock(null);
       if (c && (!b || c.distance < b.distance + 0.9)) {
         if (more) { select([c.id], true); return; }
@@ -547,7 +564,7 @@ const makers = {
     },
     move() {
       if (!act) {
-        const a = aimed(), c = !gizmo.axis && a.component && settings.picks !== "blocks", b = !gizmo.axis && !c && settings.picks !== "components" ? a.hit?.state && a.hit.cell : null;
+        const a = aimed(true), c = !gizmo.axis && a.component && settings.picks !== "blocks", b = !gizmo.axis && !c && settings.picks !== "components" ? a.hit?.state && a.hit.cell : null;
         S.hover(c ? a.id : null); hoverBlock(b); canvas.style.cursor = gizmo.axis || c || b ? "pointer" : "";
         readout(b ? [b.join(" "), mc.nameOf(a.hit.state), ...Object.keys(marksOf(b)).map((t) => TRAITS[t].label.toLowerCase())].join("  ") : c ? find(a.id).name : "");
         return;
@@ -561,7 +578,7 @@ const makers = {
         if (act.told && act.told !== d.join()) blip("notch", 0.9 + Math.random() * 0.2);
         if (act.told === d.join()) return;
         act.told = d.join();
-        for (const [id, old] of act.old) find(id).pos = old.map((n, i) => i === 1 ? Math.max(0, n + d[1]) : n + d[i]);
+        for (const [id, old] of act.old) find(id).pos = old.map((n, i) => i === 1 ? Math.max(W.bottom, n + d[1]) : n + d[i]);
         S.sync(); holdGizmo();
       } else {
         const r = canvas.getBoundingClientRect(), m = $("#marquee");
@@ -575,12 +592,15 @@ const makers = {
       if (a.kind === "move") { if (a.moved) { finish(); blip("drop"); emit("selection"); } else if (S.selected.size + chosen.size > 1) select([a.id]); return; }
       if (!a.moved) {
         if (!a.block) { if (!a.more) select([]); return; }
-        if (a.range && anchor) { const r = region(anchor, a.block); if (r) { const from = anchor; chooseBlocks(r.cells.filter((c) => W.getBlock(...c)), "add"); anchor = from; } return; }
+        if (a.range && anchor) { const r = region(anchor, a.block); if (r) { const from = anchor; chooseBlocks(r.cells.filter((c) => W.blockAt(...c)), "add"); anchor = from; } return; }
         return chooseBlocks([a.block], a.more ? "toggle" : "only");
       }
       const r = canvas.getBoundingClientRect(), inside = [];
       if (settings.picks !== "blocks") for (const [id, v] of S.views) { const p = W.toScreen(new THREE.Vector3(...v.component.pos).add(new THREE.Vector3(0, v.height / 2, 0))), x = p.x + r.x, y = p.y + r.y; if (!p.behind && x > Math.min(a.x, pointer.x) && x < Math.max(a.x, pointer.x) && y > Math.min(a.y, pointer.y) && y < Math.max(a.y, pointer.y)) inside.push(id); }
-      const cells = settings.picks !== "components" ? seenIn(Math.min(a.x, pointer.x) - r.x, Math.min(a.y, pointer.y) - r.y, Math.max(a.x, pointer.x) - r.x, Math.max(a.y, pointer.y) - r.y) : [];
+      const frame = [Math.min(a.x, pointer.x) - r.x, Math.min(a.y, pointer.y) - r.y, Math.max(a.x, pointer.x) - r.x, Math.max(a.y, pointer.y) - r.y];
+      let cells = settings.picks !== "components" ? seenIn(...frame) : [];
+      // What was built comes first: the land is only meant where there is nothing else.
+      if (settings.picks !== "components" && !cells.length && !inside.length) cells = seenIn(...frame, true);
       if (!a.more) { S.selected.clear(); chosen.clear(); }
       for (const id of inside) S.selected.add(id);
       if (cells.length) chooseBlocks(cells, "add"); else { blip(inside.length ? "many" : "deselect"); holdGizmo(); emit("selection"); }
@@ -590,7 +610,7 @@ const makers = {
     down(e) {
       const hit = cast(), t = heldThing();
       if (!hit) return;
-      if (e.altKey) { begin(); breakBlock(hit); act = { kind: "break", stop: finish }; return; }
+      if (e.altKey) { begin(); breakBlock(hit); act = { kind: "break", land: hit.ground, stop: finish }; return; }
       if (!t) return toast("This slot is empty; drag something into it");
       if (t.kind !== "block") { useThing(t, hit); return; }
       begin(); putBlock(t.id, hit);
@@ -598,8 +618,8 @@ const makers = {
       act = { kind: "row", axis, at: c, last: c.join(), hit };
     },
     move() {
-      if (act?.kind === "row") { const c = onPlane(act.at, act.axis); if (c && c.join() !== act.last) { const row = lineCells(act.last.split(",").map(Number), c, 1).filter((p) => p[1] >= 0 && !W.getBlock(...p)); act.last = c.join(); if (row.length) { put(row, oriented(heldThing().id, act.hit)); placed(heldThing().id); } } return; }
-      if (act?.kind === "break") { const hit = cast(); if (hit?.state && hit.cell.join() !== act.last) { act.last = hit.cell.join(); breakBlock(hit); } return; }
+      if (act?.kind === "row") { const c = onPlane(act.at, act.axis); if (c && c.join() !== act.last) { const row = lineCells(act.last.split(",").map(Number), c, 1).filter((p) => p[1] >= W.bottom && !W.getBlock(...p)); act.last = c.join(); if (row.length) { put(row, oriented(heldThing().id, act.hit)); placed(heldThing().id); } } return; }
+      if (act?.kind === "break") { const hit = cast(); if (hit?.state && (act.land || !hit.ground) && hit.cell.join() !== act.last) { act.last = hit.cell.join(); breakBlock(hit); } return; }
       const hit = cast(), t = heldThing();
       if (!hit || !t) return clearGhost();
       if (t.kind === "block") { const c = target(hit); showGhost([c], oriented(t.id, hit)); showFrame(c, c); }
@@ -614,15 +634,15 @@ const makers = {
       if (["fill", "hollow", "walls", "replace"].includes(settings.boxMode) && needsBlock()) return;
       const hit = cast();
       if (!hit) return;
-      const inside = !["fill", "hollow", "walls"].includes(settings.boxMode) && hit.state, a = inside ? hit.cell : target(hit), axis = hit.normal.findIndex(Boolean);
+      const inside = !["fill", "hollow", "walls"].includes(settings.boxMode) && !hit.ground, a = inside ? hit.cell : target(hit), axis = hit.normal.findIndex(Boolean);
       act = { kind: "base", a, b: a, axis, normal: inside ? hit.normal.map((n) => -n || 0) : hit.normal, hit };
     },
     move() {
       if (settings.boxMode === "paste") { const c = pasteAt(); if (c) showFrame(c, c.map((n, i) => n + pasted.size[i] - 1), "--second"); return; }
-      if (!act) { const hit = cast(); if (!hit) return clearGhost(); const c = ["fill", "hollow", "walls"].includes(settings.boxMode) || !hit.state ? target(hit) : hit.cell; showFrame(c, c); return; }
+      if (!act) { const hit = cast(); if (!hit) return clearGhost(); const c = ["fill", "hollow", "walls"].includes(settings.boxMode) || hit.ground ? target(hit) : hit.cell; showFrame(c, c); return; }
       if (act.kind === "base") act.b = onPlane(act.a, act.axis) || act.b;
       else { const n = Math.round(along(act.base, act.normal)); act.b = act.base.map((v, i) => v + act.normal[i] * n); }
-      act.b = act.b.map((n, i) => i === 1 ? Math.max(0, n) : n);
+      act.b = act.b.map((n, i) => i === 1 ? Math.max(W.bottom, n) : n);
       const s = act.a.map((n, i) => Math.abs(n - act.b[i]) + 1);
       const told = s.join();
       if (act.told && act.told !== told) blip("stretch", Math.min(2.2, 0.8 + Math.max(...s) * 0.035));
@@ -635,19 +655,20 @@ const makers = {
   brush: {
     down() {
       if (["add", "paint"].includes(settings.brushMode) && needsBlock()) return;
-      begin(); act = { kind: "brush", mine: new Set(), last: "" }; this.move();
+      begin(); act = { kind: "brush", mine: new Set(), last: "", land: cast()?.ground }; this.move();
     },
     move() {
       const mode = settings.brushMode, hit = cast(act && mode === "add" ? (...c) => act.mine.has(c.join()) : null);
       if (!hit) return clearGhost();
-      const c = hit.cell, cells = ball(c);
+      // A stroke that begins on what was built leaves the land beside it alone.
+      const c = hit.cell, cells = ball(c), has = (p) => act.land ? W.blockAt(...p) : W.getBlock(...p);
       if (!act) { clearGhost(); showFrame(c.map((n) => n - settings.radius + 1), c.map((n) => n + settings.radius - 1)); return; }
       if (act.last === c.join()) return;
       act.last = c.join();
       if (mode === "smooth") smooth(c);
-      else if (mode === "erase") put(cells.filter((p) => W.getBlock(...p)), null);
-      else if (mode === "paint") put(cells.filter((p) => W.getBlock(...p)), mc.defaultState(material()));
-      else { const s = mc.defaultState(material()); put(cells.filter((p) => { if (W.getBlock(...p)) return false; act.mine.add(p.join()); return true; }), s); }
+      else if (mode === "erase") put(cells.filter(has), null);
+      else if (mode === "paint") put(cells.filter(has), mc.defaultState(material()));
+      else { const s = mc.defaultState(material()); put(cells.filter((p) => { if (W.getBlock(...p) || W.isGround(...p)) return false; act.mine.add(p.join()); return true; }), s); }
       mode === "erase" ? broken(hit.state, 0.8) : mode === "add" ? placed(material(), 0.8) : blip(mode, 0.9 + Math.random() * 0.2);
     },
     up() { act = null; finish(); },
@@ -666,35 +687,35 @@ const makers = {
     up() {},
   },
   extrude: {
-    down() { const hit = cast(); if (!hit?.state) return; act = { kind: "extrude", cells: face(hit), normal: hit.normal, from: hit.cell, n: 0, start: along(hit.cell, hit.normal) }; },
+    down() { const hit = cast(); if (!hit?.state) return; act = { kind: "extrude", land: hit.ground, cells: face(hit), normal: hit.normal, from: hit.cell, n: 0, start: along(hit.cell, hit.normal) }; },
     move() {
-      if (!act) { const hit = cast(); if (!hit?.state) return clearGhost(); showGhost(face(hit).map((c) => c.map((n, i) => n + hit.normal[i] * 0.03)), W.getBlock(...hit.cell)); return; }
+      if (!act) { const hit = cast(); if (!hit?.state) return clearGhost(); showGhost(face(hit).map((c) => c.map((n, i) => n + hit.normal[i] * 0.03)), hit.state); return; }
       const n = clamp(Math.round(along(act.from, act.normal) - act.start), -48, 48);
       if (n === act.n) return;
       act.n = n; blip("stretch", clamp(1 + n * 0.05, 0.5, 2.2));
       const out = [];
       for (let k = 1; k <= Math.min(act.n, Math.floor(6000 / act.cells.length)); k++) for (const c of act.cells) out.push(c.map((v, i) => v + act.normal[i] * k));
-      showGhost(out, out.length && W.getBlock(...act.from));
+      showGhost(out, out.length && W.blockAt(...act.from));
       readout(act.n > 0 ? `Out ${act.n}` : act.n < 0 ? `In ${-act.n}` : "Drag along the face");
     },
     up() {
       const a = act; act = null; clearGhost();
       if (!a?.n) return;
       change(() => {
-        if (a.n > 0) { const states = a.cells.map((c) => W.getBlock(...c)); for (let k = 1; k <= a.n; k++) a.cells.forEach((c, j) => { const p = c.map((v, i) => v + a.normal[i] * k); if (!W.getBlock(...p)) put([p], states[j]); }); }
-        else for (let k = 0; k < -a.n; k++) put(a.cells.map((c) => c.map((v, i) => v - a.normal[i] * k)), null);
+        if (a.n > 0) { const states = a.cells.map((c) => W.blockAt(...c)); for (let k = 1; k <= a.n; k++) a.cells.forEach((c, j) => { const p = c.map((v, i) => v + a.normal[i] * k); if (!W.getBlock(...p)) put([p], states[j]); }); }
+        else for (let k = 0; k < -a.n; k++) put(a.cells.map((c) => c.map((v, i) => v - a.normal[i] * k)).filter((c) => a.land || W.getBlock(...c)), null);
       });
       blip(a.n > 0 ? "extrude" : "sink");
     },
   },
   wire: {
     down() {
-      const a = aimed();
+      const a = aimed(true);
       if (act) { if (a.id) this.end(a.id); else cancel(); return; }
       if (a.id) { act = { kind: "wire", from: a.id, x: pointer.x, y: pointer.y }; if (a.component) select([a.id]); else chooseBlocks([a.cell]); blip("spool"); }
     },
     move() {
-      const a = aimed();
+      const a = aimed(true);
       S.hover(a.component ? a.id : null); hoverBlock(a.cell);
       canvas.style.cursor = a.id ? "pointer" : "";
       if (!act) return;
@@ -702,7 +723,7 @@ const makers = {
     },
     up() {
       if (!act || Math.hypot(pointer.x - act.x, pointer.y - act.y) < 8) return;    // a click: the wire follows until the next one
-      this.end(aimed().id);
+      this.end(aimed(true).id);
     },
     end(id) { const from = act.from; act = null; S.looseWire(null); if (id !== from) openWires(from, id || "functions"); },
   },
@@ -716,14 +737,14 @@ function finishBox(a) {
   if (!r) return toast("This box is larger than 200,000 blocks", "bad");
   const mode = settings.boxMode, edge = (c, axes) => axes.some((i) => c[i] === r.lo[i] || c[i] === r.hi[i]);
   if (mode === "copy") {
-    clipboard = null; pasted = { size: r.hi.map((n, i) => n - r.lo[i] + 1), blocks: r.cells.map((c) => [c.map((n, i) => n - r.lo[i]), W.getBlock(...c), app.scene.marks[c.join()]]).filter(([, s]) => s) };
+    clipboard = null; pasted = { size: r.hi.map((n, i) => n - r.lo[i] + 1), blocks: r.cells.map((c) => [c.map((n, i) => n - r.lo[i]), W.blockAt(...c), app.scene.marks[c.join()]]).filter(([, s]) => s) };
     if (!pasted.blocks.length) return toast("There is nothing in this box");
     settings.boxMode = "paste"; blip("copy"); toast(`Copied ${pasted.blocks.length} blocks. Click to place them, R turns, Esc ends`); return;
   }
   change(() => {
-    if (mode === "clear") return put(r.cells.filter((c) => W.getBlock(...c)), null);
+    if (mode === "clear") return put(r.cells.filter((c) => W.blockAt(...c)), null);
     const s = oriented(material(), a.hit);
-    put(r.cells.filter((c) => mode === "fill" || (mode === "hollow" ? edge(c, [0, 1, 2]) : mode === "walls" ? edge(c, [0, 2]) : W.getBlock(...c))), s);
+    put(r.cells.filter((c) => mode === "fill" || (mode === "hollow" ? edge(c, [0, 1, 2]) : mode === "walls" ? edge(c, [0, 2]) : W.blockAt(...c))), s);
   });
   blip(mode === "clear" ? "clear" : "fill"); if (mode !== "clear") placed(material(), 0.8); clearGhost(); emit("boxed");
 }
@@ -769,13 +790,13 @@ canvas.addEventListener("pointerleave", () => { over = false; if (!act) moved = 
 canvas.addEventListener("dblclick", () => { if (tool !== "select") return; if (S.selected.size) return focusSelection(); if (chosen.size) chooseBlocks(alike(chosenCells().at(-1)), "add"); });
 on("context", (e) => {
   pointer = { x: e.clientX, y: e.clientY };
-  const c = S.castComponents(W.rayAt(e.clientX, e.clientY)), hit = cast();
+  const c = S.castComponents(W.rayAt(e.clientX, e.clientY)), hit = cast(null, true);
   if (c && (!hit || c.distance < hit.distance + 0.9)) {
     if (!S.selected.has(c.id)) select([c.id]);
     return menu(e.clientX, e.clientY, [["Connect to…", () => { setTool("wire"); act = { kind: "wire", from: c.id, x: -99, y: -99 }; }, "wire"], ["Look closely", focusSelection, "eye"], ["Duplicate", () => duplicate(), "copy"], null, ["Delete", remove, "trash"]], find(c.id).name);
   }
   if (hit) menu(e.clientX, e.clientY, [...(hit.state ? [["Pick this block", () => hold("block:" + mc.parseState(hit.state).id), "pick"], ["Select it", () => { setTool("select"); chooseBlocks([hit.cell]); }, "select"], ["Select all of it", () => { setTool("select"); chooseBlocks(alike(hit.cell)); }, "blocks"],
-    ["Connect to…", () => { setTool("wire"); act = { kind: "wire", from: "@" + hit.cell.join(), x: -99, y: -99 }; }, "wire"], [marksOf(hit.cell).protect ? "Players may break it" : "Protect it", () => mark(withOthers(hit.cell), "protect", !marksOf(hit.cell).protect), "shield"], ["Break it", () => change(() => breakBlock(hit)), "trash"], null] : []), ...["zone", "text", "villager", "mob"].map((t) => [`${TYPES[t].label} here`, () => place(t, standing(hit)), "plus"])]);
+    ["Connect to…", () => { setTool("wire"); act = { kind: "wire", from: "@" + hit.cell.join(), x: -99, y: -99 }; }, "wire"], [marksOf(hit.cell).protect ? "Players may break it" : "Protect it", () => mark(withOthers(hit.cell), "protect", !marksOf(hit.cell).protect), "shield"], [`Edit every ${mc.nameOf(hit.state)}`, () => { setTool("select"); chooseBlocks([hit.cell]); emit("edit-kind", mc.parseState(hit.state).id); }, "blocks"], ["Break it", () => change(() => breakBlock(hit)), "trash"], null] : []), ...["zone", "text", "villager", "mob"].map((t) => [`${TYPES[t].label} here`, () => place(t, standing(hit)), "plus"])]);
 });
 
 export function focusSelection() {
@@ -791,7 +812,7 @@ const nudge = (x, y, z) => {
   if (chosen.size) [x, y, z] = [x, y, z].map(Math.sign);
   // The arrows follow where you look.
   const q = Math.round(W.eye.yaw / (Math.PI / 2)), [c, s] = [[1, 0], [0, 1], [-1, 0], [0, -1]][((q % 4) + 4) % 4];
-  change(() => { if (!shift([x * c + z * s, y, z * c - x * s])) return; for (const id of S.selected) { const p = find(id).pos; find(id).pos = [p[0] + x * c + z * s, Math.max(0, p[1] + y), p[2] - x * s + z * c]; } });
+  change(() => { if (!shift([x * c + z * s, y, z * c - x * s])) return; for (const id of S.selected) { const p = find(id).pos; find(id).pos = [p[0] + x * c + z * s, Math.max(W.bottom, p[1] + y), p[2] - x * s + z * c]; } });
   blip("notch"); holdGizmo(); emit("selection");
 };
 addEventListener("keydown", (e) => {
@@ -802,7 +823,7 @@ addEventListener("keydown", (e) => {
       ...Object.fromEntries(Object.entries(TOOLS).map(([t, [, k]]) => ["Key" + k, () => { setTool(t); blip("tool", TONES[t]); }])),
       ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => ["Digit" + (i + 1), () => choose(i)])),
       Delete: remove, Backspace: remove, KeyF: focusSelection, KeyO: flipEdges, Escape: () => act || settings.boxMode === "paste" ? cancel() : select([]),
-      KeyR: () => { if (settings.boxMode === "paste") return turnPaste(); if (S.selected.size) { change(() => { for (const id of S.selected) find(id).yaw = (find(id).yaw + (e.shiftKey ? 315 : 45)) % 360; }); blip("turn"); emit("selection"); } if (chosen.size) { change(() => { for (const c of chosenCells()) putOne(...c, turned(W.getBlock(...c))); }); blip("turn"); emit("selection"); } },
+      KeyR: () => { if (settings.boxMode === "paste") return turnPaste(); if (S.selected.size) { change(() => { for (const id of S.selected) find(id).yaw = (find(id).yaw + (e.shiftKey ? 315 : 45)) % 360; }); blip("turn"); emit("selection"); } if (chosen.size) { change(() => { for (const c of chosenCells()) putOne(...c, turned(W.blockAt(...c))); }); blip("turn"); emit("selection"); } },
       ArrowLeft: () => nudge(-step, 0, 0), ArrowRight: () => nudge(step, 0, 0), ArrowUp: () => nudge(0, 0, -step), ArrowDown: () => nudge(0, 0, step), PageUp: () => nudge(0, step, 0), PageDown: () => nudge(0, -step, 0),
     }[e.code];
   if (found) { e.preventDefault(); found(); }

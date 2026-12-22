@@ -9,6 +9,7 @@ import { drawLibrary } from "./panels.js";
 import "./run.js";
 import "./resize.js";
 import "./watch.js";
+import "./land.js";
 import { openLooks } from "./look.js";
 import * as scripts from "./scripts.js";
 import * as resources from "./resources.js";
@@ -101,7 +102,7 @@ addEventListener("blur", settle);
 async function load(info, fresh) {
   if (info) { app.info = info; app.project = info.project; }
   const p = app.project;
-  app.scene = { origin: { mode: "ground", x: 0, y: 64, z: 0 }, components: [], links: [], palette: [], blocks: [], content: [], quiet: true, variables: [], marks: {}, ...(p.scene || {}) };
+  app.scene = { origin: { mode: "ground", x: 0, y: 64, z: 0 }, components: [], links: [], palette: [], blocks: [], content: [], quiet: true, variables: [], marks: {}, types: {}, ...(p.scene || {}) };
   app.problems = [];
   E.forget(); S.selected.clear(); E.chosen.clear();
   E.bar.slots = app.scene.hotbar || E.bar.slots; E.bar.active = 0;
