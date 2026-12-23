@@ -12,7 +12,7 @@ modmancer serve my-mod    # in the browser, at http://127.0.0.1:4757/ (--port, -
 From a checkout: `flywheel cli.fw -- my-mod`.
 
 It needs Flint (a checkout beside this one, or `pulley pull polymorphia.flint`) and, to build and
-play, what Flint needs: Flywheel 2.37 or later and JDK 25. `FLYWHEEL_COMPILER` and
+play, what Flint (alpha-8 or newer) needs: Flywheel 2.37 or later and JDK 25. `FLYWHEEL_COMPILER` and
 `MODMANCER_FLINT` name others. Blocks and items look as they do in the game once Flint has
 downloaded Minecraft; before that only a few painted ones are shown. None of Minecraft's files come
 with Modmancer.
@@ -26,7 +26,8 @@ A new mod is empty. Its world for trying it out is flat, or a landscape from a s
 changes that later, for the next world that *Reset* makes.
 
 With a landscape, the editor shows the land around the scene as it is in that world, 112 blocks each
-way. The game makes a new world once, without a window; after each game the land is read again. Every
+way. The game makes a new world once, without a window, and the land appears piece by piece while it
+does; after each game it is read again. Every
 block of the ground, grass on a plain or a tree on a hill, can be selected, dug away, moved, and
 changed like those you placed. Only what you change becomes part of the mod.
 
@@ -76,6 +77,8 @@ the window again, and from then on draws in a safer way (*Safe drawing* behind t
 
 The red **Reset** button resets player and world: the game starts from the beginning, in a new world
 (`.flint/client/saves/Development`). The mod itself is not touched. If the game is open, it starts again.
+The land in the editor stays as it is, since the same seed gives the same land; it only changes when you
+chose another world or seed under *Mod*.
 
 ## Variables
 
@@ -106,13 +109,23 @@ scene, those in the world, and those placed later. There you change its name, it
 the pixel editor), how hard, bright, slippery, or fast it is, what it is (*Protected* and so on), and
 what happens when players use it. Hardness, light, and the like need Flint alpha-7.
 
+Much can set something off. Blocks, and *Block sensor*, *Loot chest*, and *Moving wall* too, notice players who
+touch them from any side, step on or off, look at them, click, break, place, or shoot them; those that
+keep items notice being opened, closed, looted, emptied, and filled. An *Item spawn* knows who picks its
+item up, a *Mob spawn* who hits or kills its creatures, a *Villager* who trades, and a *Trigger zone* also
+notices creatures, items that fall in, and what players do inside it. *Player events* is about players
+wherever they are: jumping, sneaking, crafting, eating, chatting, dying, and more. Most other components
+tell when they have done their part, so that wires can go on from there. Where the list is long, those
+that lead somewhere come first, and *Find one of …* searches it. When a player
+hurts a creature, *one is hurt* tells who it was.
+
 **Connect** (C) opens two panels: what happens on the left, what to do on the right. Drag wires from
 one to the other, as many as you like, and click a wire to cut it. With the keyboard: Enter on one
 side, arrows, Enter on the other.
 
 Under each *When…* stands what it **tells** a function, and ? says what each of these is: always
 `player`, `x`, `y`, `z`, `place`, `from`, and `event`, and often more, such as `block`, `mob`, `count`,
-or `price`. A function that asks for something with one of these names gets it. A delay, a counter, and
+`price`, `item`, `amount`, `cause`, or `message`. A function that asks for something with one of these names gets it. A delay, a counter, and
 the like also pass on what they were told themselves. Texts can name them too: `You broke {block}`.
 
 Click *gets …* under a wire to a function, or under the function of a Runner, to see where each thing it

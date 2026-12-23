@@ -19,7 +19,7 @@ import .lib.mc
 import .lib.project
 import .lib.scene
 
-const string VERSION = "alpha-7"
+const string VERSION = "alpha-8"
 const int DEFAULT_PORT = 4757
 const string MINECRAFT = "26.4.1"
 
@@ -457,6 +457,9 @@ private function keep_warm() returns web.response
     if host.flint == "" or not fs.read(fs.join(host.flint, "command.fw")).contains("c.option(\"hidden\"") do
         return failure("Loading in the background needs a newer Flint: `pulley pull polymorphia.flint`")
     end
+    if not fs.read(fs.join(host.flint, "flint.fw")).contains("function each_in(") do
+        return failure("This Modmancer needs Flint alpha-8 or newer: `pulley pull polymorphia.flint`")
+    end
     warm_guard.lock()
     try
         warm_seen = time.now()
@@ -514,6 +517,9 @@ private function start(string mode) returns web.response
     end
     if host.flint == "" do
         return failure("Flint is not installed: `pulley pull polymorphia.flint`")
+    end
+    if not fs.read(fs.join(host.flint, "flint.fw")).contains("function each_in(") do
+        return failure("This Modmancer needs Flint alpha-8 or newer: `pulley pull polymorphia.flint`")
     end
     # `flint test` starts tests.fw instead of the scene. Items made here must exist there too, or
     # the game stops at their models and drops.

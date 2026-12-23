@@ -124,6 +124,7 @@ export function loadBlocks(saved) {
 // Puts the land under and around the scene, or takes it away. `first`: it was not there before.
 export function setLand(made, first) {
   if (!made && !land) return;
+  if (made && land && !first) return addLand(made);
   for (const [key, c] of chunks) { c.land = null; if (c.data === NONE) { for (const m of c.meshes) { blockGroup.remove(m); m.geometry.dispose(); } chunks.delete(key); dirty.delete(key); } }
   nearKey = -1; land = !!made; mc.edges.far.value = land ? LINES : 1e6; bottom = made ? made.bottom + 1 : DEEP + 1;
   const o = camera.position, from = (c) => Math.hypot(c.x * 16 + 8 - o.x, c.y * 16 + 8 - o.y, c.z * 16 + 8 - o.z);
@@ -131,7 +132,7 @@ export function setLand(made, first) {
     const key = chunkKey(n.x * 16, n.y * 16, n.z * 16);
     let c = chunks.get(key);
     if (!c) chunks.set(key, c = { x: n.x, y: n.y, z: n.z, data: NONE, land: null, meshes: [] });
-    c.land = n.land;
+    c.land = n.land; c.fresh = made.columns < 150;      // a whole world is not lifted at once
     if (n.seen) dirty.add(key);
   }
   for (const [key, c] of [...chunks]) if (c.data !== NONE) {
@@ -141,6 +142,24 @@ export function setLand(made, first) {
   nearKey = -1; groundAt.set(1e9, 0); haze(); shade();
   if (first) rise();
   stir();
+}
+// More of the land, or another look at it: only the chunks that are different.
+function addLand(made) {
+  bottom = Math.min(bottom, made.bottom + 1);
+  const o = camera.position, near = (c) => Math.hypot(c.x * 16 + 8 - o.x, c.y * 16 + 8 - o.y, c.z * 16 + 8 - o.z), touched = new Set();
+  for (const n of made.chunks.sort((a, b) => near(a) - near(b))) {
+    const key = chunkKey(n.x * 16, n.y * 16, n.z * 16);
+    let c = chunks.get(key);
+    if (!c) { if (!n.land) continue; chunks.set(key, c = { x: n.x, y: n.y, z: n.z, data: NONE, land: null, meshes: [], fresh: true }); }
+    c.land = n.land; touched.add(key);
+    if (n.seen || c.meshes.length || c.data !== NONE) dirty.add(key);
+  }
+  nearKey = -1;
+  // What lay open at the edge has a neighbour now.
+  for (const n of made.chunks) for (const d of mc.DIR_LIST) { const k = chunkKey((n.x + d[0]) * 16, (n.y + d[1]) * 16, (n.z + d[2]) * 16), c = chunks.get(k); if (c && (c.meshes.length || c.data !== NONE)) dirty.add(k); }
+  for (const [key, c] of [...chunks]) if (c.data !== NONE && touched.has(key))
+    c.data.forEach((n, i) => { if (n && c.land?.[i] && !mc.bake(palette[n]).full) uncover(c.x * 16 + (i & 15), c.y * 16 + (i >> 8), c.z * 16 + (i >> 4 & 15)); });
+  if (made.chunks.length) { shade(); stir(); }
 }
 export function isGround(x, y, z) {
   const c = chunks.get(chunkKey(x, y, z));
@@ -242,7 +261,16 @@ function mesh(key) {
     c.meshes.push(m);
   });
   if (land) nearOrFar(c);
+  if (c.fresh && c.meshes.length) { c.fresh = false; if (land && !calm()) { rising.push({ c, t: 0 }); lift(c, 0); } }
   shade();
+}
+// New land comes up from a little below.
+const rising = [];
+function lift(c, t) { const y = t >= 1 ? 0 : -9 * (1 - t) ** 3; for (const m of c.meshes) { m.matrix.setPosition(0, y, 0); m.matrixWorldNeedsUpdate = true; } }
+function riseLand(dt) {
+  if (!rising.length) return;
+  stir(200);
+  for (let i = rising.length - 1; i >= 0; i--) { const r = rising[i]; r.t = Math.min(1, r.t + dt / 0.7); lift(r.c, r.t); if (Math.hypot(r.c.x * 16 + 8 - camera.position.x, r.c.z * 16 + 8 - camera.position.z) < 60) stale = true; if (r.t === 1) rising.splice(i, 1); }
 }
 // Lines around the blocks of the land are drawn up to here; farther away they would only flicker.
 const LINES = 64;
@@ -604,6 +632,7 @@ function frame(now) {
   moveCamera(dt);
   moveGround();
   if (dirty.size) { baked = []; const begun = performance.now(); for (const key of dirty) { mesh(key); dirty.delete(key); if (performance.now() - begun > 7) break; } }
+  riseLand(dt);
   sky.position.copy(camera.position);
   // With land there is much to cast shadows: they follow in larger steps, and not when only looking around.
   clouds.position.x = (time * 0.7) % 234;

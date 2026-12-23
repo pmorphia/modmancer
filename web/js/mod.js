@@ -14,7 +14,7 @@ export function draw() {
   } }), hint && h("small", hint)); };
   const check = (label, value, set) => h("label.row.check", h("span", label), h("input", { type: "checkbox", checked: value, onchange: (e) => set(e.target.checked) }));
   const number = (key) => h("input", { type: "number", step: 1, value: o[key], onchange: (e) => { o[key] = Math.round(+e.target.value) || 0; e.target.value = o[key]; save(); emit("moved-scene"); } });
-  const world = async (key, value) => { try { await api("project/about", { section: "World", key, value }); about["World." + key] = value; save(); toast("Press Reset, and the next game starts in this world"); draw(); } catch (x) { toast(x.message, "bad"); } };
+  const world = async (key, value) => { try { await api("project/about", { section: "World", key, value }); about["World." + key] = value; save(); emit("other-world"); toast("Press Reset, and the next game starts in this world"); draw(); } catch (x) { toast(x.message, "bad"); } };
   const sheet = h("div.sheet", h("h1", about["Jar.name"] || id), h("div.columns",
     h("div", h("section", h("h2", "About"), entry("Name", "Jar.name"), entry("Version", "Jar.version", "Numbers with points, such as 0.2.0", /^\d+(\.\d+)*[\w.+-]*$/), entry("Description", "Jar.description"), entry("Authors", "Flint.authors", "Separated by commas"), entry("License", "Flint.license"), entry("Website", "Flint.website"),
       h("div.row", h("span", "Id"), h("code", id)), h("div.row", h("span", "Your main file"), h("code", main || "none"))),

@@ -8,22 +8,40 @@ import { KINDS, labelOf } from "./generate.js";
 import { suggest } from "./vars.js";
 
 const DID = "the player who did it", ALL = "every player, one after the other", SET = "whoever set it off; without anyone, every player one after the other";
+const IT = "the player who gets it, or everyone, one after the other", THERE = "the player it happens to", BY = "the player who did it; without one, every player one after the other";
 const BLOCK_ = ["block", "text", "the block's id, such as minecraft:stone"], MOB = ["mob", "text", "the kind of creature, such as zombie"];
 const COUNTED = [["count", "whole", "how far it has counted"], ["goal", "whole", "the goal"]];
+const THING = [["item", "text", "the item's id, such as minecraft:diamond"], ["count", "whole", "how many of it"]];
+const LEFT = ["left", "whole", "how many are still alive"], HURT = [["amount", "number", "how many half hearts"], ["cause", "text", "what did it, such as fall, lava, or player"]];
+const OFFER = [["item", "text", "what is bought"], ["count", "whole", "how many of it"], ["price", "whole", "how many it costs"]];
+// What happens to blocks, and to components that stand for blocks.
+const ON_BLOCK = { shot: [["projectile", "text", "what it was shot with, such as arrow"]], powered: [["power", "whole", "how strong, from 1 to 15"]], unpowered: [["power", "whole", "0"]], changed: [["before", "text", "the id of the block that was there"]], looted: THING, emptied: THING, filled: THING };
+const NOBODY = ["powered", "unpowered", "changed"];
+// What players do, wherever they are or inside a zone.
+const DEEDS = { death: [["cause", "text", "what did it, such as fall, lava, or player"], ["killer", "text", "the name of the player who did it, or nothing"]], hurt: HURT, attack: [MOB], kill: [MOB], chat: [["message", "text", "what the player wrote"]], picked: THING, drop: THING, craft: THING, eat: THING, use: THING, trade: THING, break: [BLOCK_], place: [BLOCK_], level: [["level", "whole", "the new level"]], world: [["world", "text", "the world's id, such as the_nether"]] };
 // Who a trigger is about, and what it tells besides. "on" passes on what it was told itself.
 const TELLS = {
-  "mob.spawned": [SET, [MOB], "on"], "mob.death": [ALL, [MOB, ["left", "whole", "how many are still alive"]]], "mob.cleared": [ALL, [MOB]],
-  "gift.given": [DID, [], "on"], "shop.bought": [DID, [["item", "text", "what is bought"], ["count", "whole", "how many of it"], ["price", "whole", "how many were paid"]]],
-  "sensor.used": [DID, [BLOCK_]], "sensor.broken": [DID, [BLOCK_]], "timer.ring": [SET, [], "on"], "delay.done": [SET, [], "on"], "chance.yes": [SET, [], "on"], "chance.no": [SET, [], "on"],
+  "mob.spawned": [SET, [MOB], "on"], "mob.click": [DID, [MOB]], "mob.hit": [DID, [MOB]], "mob.hurt": [BY, [MOB, ...HURT]], "mob.killed": [DID, [MOB, LEFT]], "mob.death": [ALL, [MOB, LEFT]],
+  "villager.traded": [DID, THING], "villager.hit": [DID, [MOB]], "villager.hurt": [BY, [MOB, ...HURT]], "villager.death": [BY, [["cause", "text", "what did it, such as fall, lava, or player"]]], "button.hit": [DID, [MOB]],
+  "item.dropped": [SET, THING, "on"], "item.picked": [DID, THING], "chest.refilled": [SET, [], "on"], "mob.cleared": [ALL, [MOB]],
+  "gift.given": [DID, [], "on"], "gift.refused": [IT, [], "on"], "shop.opened": [IT, [], "on"], "shop.bought": [DID, OFFER], "shop.poor": [DID, OFFER],
+  "zone.creature": [ALL, [MOB]], "zone.creature_out": [ALL, [MOB]], "zone.item": [ALL, THING],
+  "timer.ring": [SET, [], "on"], "delay.done": [SET, [], "on"], "chance.yes": [SET, [], "on"], "chance.no": [SET, [], "on"],
   "counter.changed": [SET, COUNTED, "on"], "counter.reached": [SET, COUNTED, "on"], "teleporter.sent": [DID, [], "on"], "checkpoint.reached": [DID, [], "on"], "launcher.launched": [DID, [], "on"],
-  "door.opened": [SET, [], "on"], "door.closed": [SET, [], "on"],
+  "door.opened": [SET, [], "on"], "door.closed": [SET, [], "on"], "counter.restarted": [SET, COUNTED, "on"], "launcher.landed": [THERE, []], "spawnpoint.sent": [IT, [], "on"],
+  "sky.dawn": [ALL, []], "sky.dusk": [ALL, []], "sky.rain": [ALL, []], "sky.dry": [ALL, []],
 };
+for (const id of ["text.shown", "text.hidden", "timer.started", "timer.stopped", "delay.started", "runner.ran", "particles.shown", "sound.played", "blast.done", "sky.applied", "commandblock.ran", "command.ran"]) TELLS[id] = [SET, [], "on"];
+for (const id of ["message.shown", "bossbar.shown", "bossbar.hidden", "effect.applied", "vitals.applied"]) TELLS[id] = [IT, [], "on"];
+const ofBlock = (event) => [NOBODY.includes(event) ? ALL : DID, [BLOCK_, ...(ON_BLOCK[event] || [])]];
+for (const type of ["sensor", "chest", "door"]) for (const event of Object.keys(TYPES[type].out)) TELLS[`${type}.${event}`] ||= ofBlock(event);
+for (const type of ["zone", "players"]) for (const event of Object.keys(TYPES[type].out)) TELLS[`${type}.${event}`] ||= [DID, DEEDS[event] || []];
 const typeOf = (id) => isBlock(id) || isKind(id) ? "block" : app.scene.components.find((c) => c.id === id)?.type;
 
 // [{ n, k, about }]: the name a function can use, what kind of thing it is, and what it means.
 export function tells(from, event) {
-  const type = typeOf(from), [who, more, on] = type === "block" ? [DID, [BLOCK_]] : type === "runner" ? [event === "join" ? "the player who joins" : event === "told" ? SET : ALL, [], event === "told" ? "on" : ""] : TELLS[`${type}.${event}`] || [DID, []];
-  const at = type === "block" ? "of the block" : on ? "of where it began" : type === "runner" ? "of the runner" : "of the component", list = [["player", "player", who], ...["x", "y", "z"].map((n) => [n, "whole", `the ${n} ${at}`]), ["place", "place", `the place ${at}`], ...more,
+  const type = typeOf(from), [who, more, on] = type === "block" ? ofBlock(event) : type === "runner" && event !== "ran" ? [event === "join" ? "the player who joins" : event === "told" ? SET : ALL, [], event === "told" ? "on" : ""] : TELLS[`${type}.${event}`] || [DID, []];
+  const at = type === "block" ? "of the block" : on ? "of where it began" : type === "players" ? "of the player" : type === "runner" ? "of the runner" : "of the component", list = [["player", "player", who], ...["x", "y", "z"].map((n) => [n, "whole", `the ${n} ${at}`]), ["place", "place", `the place ${at}`], ...more,
     ...(type === "runner" ? [] : [["event", "text", `what happened: ${event}`]]), ["from", "text", type === "block" ? "the name of the block" : "the name of the component"]];
   return Object.assign(list.map(([n, k, about]) => ({ n, k, about })), { on: !!on });
 }
@@ -90,6 +108,6 @@ export function explain(x, y, told) {
 export function everyTold() {
   const out = new Map();
   for (const [type, t] of Object.entries(TYPES)) for (const event of Object.keys(t.out)) for (const [n, k, about] of TELLS[`${type}.${event}`]?.[1] || []) { if (!out.has(n)) out.set(n, { n, k, about, by: new Set() }); out.get(n).by.add(t.label); }
-  out.get("block")?.by.add("Any block");
+  for (const event of Object.keys(ON_BLOCK)) for (const [n, k, about] of ofBlock(event)[1]) { if (!out.has(n)) out.set(n, { n, k, about, by: new Set() }); out.get(n).by.add("Any block"); }
   return [...out.values(), { n: "event", k: "text", about: "what happened, such as enter", by: new Set(["Every trigger"]) }, { n: "from", k: "text", about: "the name of what it happened to", by: new Set(["Every trigger"]) }];
 }

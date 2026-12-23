@@ -216,6 +216,13 @@ input[type=checkbox]:checked::after { transform: translateX(16px) rotate(90deg);
 .over:not(.slot) { background: color-mix(in srgb, var(--second) 40%, var(--panel)) !important; }
 .link .name_ { margin: 0; padding: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .event > small { color: var(--dim); }
+.event[hidden] { display: none; }
+.event.brief { padding: 1px 0; border-top-width: 1px; }
+.event.brief > small { display: none; }
+.event.brief .ghost { opacity: .55; padding-block: 4px; }
+.event.brief:hover .ghost, .event.brief .ghost:focus-visible { opacity: 1; }
+.port[hidden] { display: none; }
+.sift { width: 100%; margin-bottom: 6px; }
 .every { display: grid; grid-template-columns: 26px 1fr 16px; gap: 9px; align-items: center; width: 100%; text-align: left; margin: 3px 0 6px; padding: 6px 8px; background: var(--raised); font-weight: 600; box-shadow: inset 4px 0 var(--second); }
 .every:hover { background: var(--line); }
 #inspector .back { padding: 3px 6px; margin: -4px 0 6px -4px; } #inspector .back svg { transform: scaleX(-1); }

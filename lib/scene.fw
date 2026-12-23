@@ -208,7 +208,7 @@ end
 
 const string[] ALWAYS = ["player", "target", "x", "y", "z", "players"]
 # What some triggers tell besides. A text may name these; without such a trigger the words stay as they are.
-const string[] PASSED = ["block", "mob", "left", "item", "price", "count", "goal", "from", "event"]
+const string[] PASSED = ["block", "mob", "left", "item", "price", "count", "goal", "from", "event", "amount", "cause", "killer", "message", "level", "world", "power", "before", "projectile"]
 
 function slug(string name) returns string
     return regex.replace("^_+|_+$", regex.replace("[^a-z0-9]+", name.lower(), "_"), "")

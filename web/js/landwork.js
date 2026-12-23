@@ -60,6 +60,12 @@ function section(s, out) {               // the 4096 blocks of a section, or fal
   return true;
 }
 
+// Columns stay between two readings, and so does what was sent: while the game makes the world, only
+// what is new is read and sent. After a reset the same land comes again, and nothing changes.
+const kept = new Map(), sent = new Map();
+let deepest = null;
+const same = (a, b) => { if (!a || a.length !== b.length) return false; for (let i = 0; i < b.length; i++) if (a[i] !== b[i]) return false; return true; };
+
 let answer;
 const ask = (message) => new Promise((done) => { answer = done; postMessage(message); });
 self.onmessage = (e) => { if (e.data.files) work(e.data).catch((x) => postMessage({ failed: x.message })); else answer(e.data); };
@@ -67,23 +73,29 @@ self.onmessage = (e) => { if (e.data.files) work(e.data).catch((x) => postMessag
 // x, z: where the scene stands. ground: its height, if the game has chosen it. boxes: what the
 // scene itself has put into the world, which is not part of the land.
 async function work({ files, x, z, ground, boxes, radius }) {
-  const W = radius * 2, X = x - radius, Z = z - radius, columns = [];
+  const W = radius * 2, X = x - radius, Z = z - radius;
+  let news = 0;
   for (const { rx, rz, data } of files) {
     const all = new Uint8Array(data), view = new DataView(data);
     if (all.length < 8192) continue;
     for (let i = 0; i < 1024; i++) {
       const place = view.getUint32(i * 4), cx = rx * 32 + (i & 31), cz = rz * 32 + (i >> 5), at = (place >>> 8) * 4096;
       if (!place || cx * 16 + 15 < X || cx * 16 >= X + W || cz * 16 + 15 < Z || cz * 16 >= Z + W || at + 5 > all.length) continue;
+      const name = cx + "," + cz, written = place + "/" + view.getUint32(4096 + i * 4), old = kept.get(name);
+      if (old?.written === written && Date.now() / 1000 - view.getUint32(4096 + i * 4) > 3) continue;      // times are whole seconds
       try {
         const n = view.getUint32(at), chunk = nbt(await unpack(all.subarray(at + 5, at + 4 + n), all[at + 4]));
         if (!/full$/.test(chunk.status ?? chunk.Status)) continue;
+        if ((chunk.xPos ?? cx) !== cx || (chunk.zPos ?? cz) !== cz) continue;      // read while the game moved it
         const parts = [];
         for (const s of chunk.sections || []) { const out = new Uint16Array(4096); if (section(s, out)) parts.push([s.Y, out]); }
-        if (parts.length) columns.push({ cx, cz, parts: parts.sort((a, b) => b[0] - a[0]) });
+        if (parts.length) { kept.set(name, { cx, cz, written, parts: parts.sort((a, b) => b[0] - a[0]) }); news++; }
       } catch { /* the game was writing this one */ }
     }
   }
-  if (!columns.length) return postMessage({ empty: true });
+  if (!kept.size) return postMessage({ empty: true });
+  if (!news && sent.size) return postMessage({ chunks: [], bottom: deepest - ground, radius, columns: kept.size });
+  const columns = [...kept.values()];
 
   // The scene's own blocks give way, then: how high and how low does the land go?
   for (const [x0, y0, z0, x1, y1, z1] of boxes) for (const c of columns) {
@@ -107,7 +119,10 @@ async function work({ files, x, z, ground, boxes, radius }) {
   }
   if (!here) return postMessage({ empty: true });
   low -= 14; high += 2;
-  const H = high - low + 1, L = W * W, cells = new Uint16Array(L * H), open = new Uint8Array(L * H);
+  // As low as before at least: else every chunk would change with each deeper valley.
+  low = deepest = Math.min(deepest ?? low, low);
+  const H = high - low + 1, L = W * W, cells = new Uint16Array(L * H), open = new Uint8Array(L * H), there = new Uint8Array(L);
+  for (const c of columns) for (let i = 0; i < 256; i++) { const a = c.cx * 16 + (i & 15) - X, b = c.cz * 16 + (i >> 4) - Z; if (a >= 0 && a < W && b >= 0 && b < W) there[b * W + a] = 1; }
   for (const c of columns) for (const [Y, d] of c.parts) for (let y = 0; y < 16; y++) {
     const h = Y * 16 + y - low;
     if (h < 0 || h >= H) continue;
@@ -119,12 +134,13 @@ async function work({ files, x, z, ground, boxes, radius }) {
   // From the sky, light goes down, and some way into every hollow.
   const queue = new Int32Array(L * H);
   let end = 0;
-  for (let i = 0; i < L; i++) for (let k = (H - 1) * L + i; k >= 0 && !full[cells[k]]; k -= L) { open[k] = REACH; queue[end++] = k; }
+  // Where nothing is made yet there is no light either, or the edges would be drawn as cliffs.
+  for (let i = 0; i < L; i++) if (there[i]) for (let k = (H - 1) * L + i; k >= 0 && !full[cells[k]]; k -= L) { open[k] = REACH; queue[end++] = k; }
   for (let from = 0; from < end; from++) {
     const k = queue[from], light = open[k] - 1, a = k % W, b = Math.floor(k % L / W);
     if (light <= 0) continue;
-    for (const [there, to] of [[a > 0, k - 1], [a < W - 1, k + 1], [b > 0, k - W], [b < W - 1, k + W], [k >= L, k - L], [k + L < L * H, k + L]])
-      if (there && !open[to] && !full[cells[to]]) { open[to] = light; queue[end++] = to; }
+    for (const [inside, to] of [[a > 0, k - 1], [a < W - 1, k + 1], [b > 0, k - W], [b < W - 1, k + W], [k >= L, k - L], [k + L < L * H, k + L]])
+      if (inside && there[to % L] && !open[to] && !full[cells[to]]) { open[to] = light; queue[end++] = to; }
   }
   const buried = new Uint16Array(4096).fill(BURIED), chunks = [];
   const fx = -radius, fy = low - ground, fz = -radius;          // the volume's corner, in the scene's blocks
@@ -141,7 +157,11 @@ async function work({ files, x, z, ground, boxes, radius }) {
       if ((a > 0 && open[k - 1]) || (a < W - 1 && open[k + 1]) || (b > 0 && open[k - W]) || (b < W - 1 && open[k + W]) || (h > 0 && open[k - L]) || (h < H - 1 && open[k + L])) { if (n) { out[i] = numbers[n]; seen++; } }
       else { out[i] = numbers[n] | HIDDEN; hidden = true; }
     }
-    if (seen || hidden || below) chunks.push({ x: cx, y: cy, z: cz, seen: seen > 0, land: below === 4096 ? buried : out });
+    const name = `${cx},${cy},${cz}`, land = below === 4096 ? buried : out;
+    if (!(seen || hidden || below)) { if (sent.delete(name)) chunks.push({ x: cx, y: cy, z: cz, seen: false, land: null }); continue; }
+    if (same(sent.get(name), land)) continue;
+    sent.set(name, land);
+    chunks.push({ x: cx, y: cy, z: cz, seen: seen > 0, land });
   }
-  postMessage({ chunks, bottom: fy, radius });
+  postMessage({ chunks, bottom: fy, radius, columns: kept.size });
 }

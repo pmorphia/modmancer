@@ -36,14 +36,14 @@ export async function run(mode = "client") {
   if (starting || resetting) return;       // pressed again before the host answered
   if (job) return stop();
   if (!app.project) return;
-  starting = true; stopping = false; drawPlay();
+  starting = true; stopping = false; making = ""; drawPlay();
   try {
     emit("before-run");
     await save.now();
     const waiting = mode === "client" && app.settings.ready ? (await api("run/show", {}, 20)).id : 0;
     warm = { id: 0, state: "off" };
     const { id } = waiting ? { id: waiting } : await api("run/start", { mode }, 20);
-    job = id; kind = mode; starting = false; drawPlay(); if (mode === "client") { emit("playing"); blip("launch"); }
+    job = id; kind = mode; starting = false; drawPlay(); if (mode === "client") { emit("playing"); emit("world-opens"); blip("launch"); }
     openConsole(); output.replaceChildren(); follow = true;
     title.textContent = NAMES[mode];
     write(waiting ? "The game was loaded already: here it is.\n" : mode === "client" ? "Building the mod and starting Minecraft. The first time takes a while.\n" : "");
@@ -113,7 +113,7 @@ async function load() {
   setWarm("loading"); begun = performance.now();
   try {
     const { id } = await api("run/warm", {}, 60);
-    warm.id = id;
+    warm.id = id; emit("world-opens");
     while (mine === turn && !job && !starting && app.settings.ready) {
       const r = await api("run/state", { id }, 10);
       if (mine !== turn || r.replaced) break;
@@ -123,24 +123,29 @@ async function load() {
     }
   } catch (e) { if (mine === turn) setWarm("trouble", e.message); }
 }
-// Has the game make its world: it starts without a window, and ends again unless it was to wait anyway.
-export async function makeWorld() {
-  if (job || starting || resetting) return false;
-  const waits = !!app.settings.ready, project = app.project, until = (f) => new Promise((d) => setTimeout(d, f));
-  if (waits) load();
-  const mine = waits ? 0 : ++turn;
-  let id = waits ? 0 : (await api("run/warm", {}, 60)).id;
-  for (;;) {
-    await until(1000);
-    if (job || starting || resetting || project !== app.project) return false;
-    if (waits) { if (warm.state === "trouble") throw new Error("the game could not start. The lightning switch says why"); if (warm.state !== "ready") continue; await until(3000); return true; }
-    if (mine !== turn) return false;
+// Whether a game is loading or runs that has the world open, and whether it is past loading.
+let making = "";
+export const gameState = () => making || (job ? kind === "client" ? "open" : "" : starting || resetting ? "loading" : warm.state === "ready" ? "ready" : warm.state === "loading" ? "loading" : warm.state === "trouble" ? "trouble" : "");
+// Has the game make its world: it starts without a window, and `enough` says when it can end again.
+// With the lightning switch on, a game waits anyway.
+export async function makeWorld(enough) {
+  if (job || starting || resetting) return;
+  if (app.settings.ready) { if (warm.state === "off" || warm.state === "trouble") load(); return; }
+  const mine = ++turn, project = app.project;
+  making = "loading";
+  try { await make(mine, project, enough); } finally { making = ""; }
+}
+async function make(mine, project, enough) {
+  const { id } = await api("run/warm", {}, 60);
+  emit("world-opens");
+  for (let ready = 0; ;) {
+    await new Promise((d) => setTimeout(d, 1000));
+    if (mine !== turn || job || starting || resetting || project !== app.project) return;
     const r = await api("run/state", { id }, 10);
-    if (r.replaced) return false;
+    if (r.replaced) return;
     if (!r.alive) throw new Error("the game could not start. Press Play to see why");
-    if (!r.ready) continue;
-    await api("run/cool", {}, 20);         // it saves the world on its way out
-    return true;
+    if (r.ready) making = "ready";
+    if (r.ready && (enough() || ++ready > 90)) return void await api("run/cool", {}, 20);         // it saves the world on its way out
   }
 }
 // Edits made while the game still loads are collected: each of them would stop a half-loaded game.

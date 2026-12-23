@@ -156,10 +156,19 @@ function linkRow(l, words) {
   return [row, givesEditor(`${l.from}|${l.event}|${l.action}`, l.action, tells(l.from, l.event), l.give || {}, (give) => { E.change(() => { if (Object.keys(give).length) l.give = give; else delete l.give; }); draw(true); }, choose, () => draw(true))];
 }
 // What happens at a component, a block, or several blocks, and what each leads to.
+// Many things can happen to some of them: those that lead nowhere yet then take one line each.
+const MANY = 5;
+let sought = "";
 function events(ids, type) {
-  const outs = Object.entries(type.out), one = ids.length === 1;
-  return [outs.length > 0 && h("h4", "When…"), ...outs.map(([event, label]) => asEvent(h("div.event", { "data-event": event }, h("div", label, h("button.ghost", { title: one ? "Connect" : "Call a function", onclick: (e) => one ? openWires(ids[0], "", event) : by(e, (x, y) => menu(x, y, E.functionList().map((f) => [`${f.name}()`, () => call(ids, event, f.id), "scripts"]).concat([["New script…", () => emit("go", "scripts"), "plus"]]), "When " + label)) }, icon("wire"), "then")), tellLine(tells(ids[0], event)),
-    one ? app.scene.links.filter((l) => l.from === ids[0] && l.event === event).map((l) => linkRow(l)) : h("small", `${app.scene.links.filter((l) => ids.includes(l.from) && l.event === event).length || "No"} wires from these`)), ids, event))];
+  const one = ids.length === 1, wired = (e) => app.scene.links.some((l) => ids.includes(l.from) && l.event === e), all = Object.entries(type.out), many = all.length > MANY;
+  const outs = many ? [...all.filter(([e]) => wired(e)), ...all.filter(([e]) => !wired(e))] : all;
+  const fits = (label) => sought.toLowerCase().split(/\s+/).every((w) => label.toLowerCase().includes(w));
+  const rows = [], sift = () => { let none = true; for (const [row, label] of rows) { row.hidden = !fits(label); none &&= row.hidden; } nothing.hidden = !none; }, nothing = h("p.note", { hidden: true }, "Nothing here is called that");
+  const find = many && h("input.sift", { type: "search", value: sought, placeholder: `Find one of ${all.length}`, "aria-label": "Find something that happens", spellcheck: false, oninput: (e) => { sought = e.target.value; sift(); } });
+  const list = outs.map(([event, label]) => { const brief = many && !wired(event), row = asEvent(h("div.event", { class: brief ? "event brief" : "event", title: brief ? "Tells " + tells(ids[0], event).filter((t) => !["event", "from"].includes(t.n)).map((t) => t.n).join(", ") : "",  "data-event": event }, h("div", label, h("button.ghost", { title: one ? "Connect" : "Call a function", onclick: (e) => one ? openWires(ids[0], "", event) : by(e, (x, y) => menu(x, y, E.functionList().map((f) => [`${f.name}()`, () => call(ids, event, f.id), "scripts"]).concat([["New script…", () => emit("go", "scripts"), "plus"]]), "When " + label)) }, icon("wire"), "then")), brief ? null : tellLine(tells(ids[0], event)),
+    one ? app.scene.links.filter((l) => l.from === ids[0] && l.event === event).map((l) => linkRow(l)) : h("small", `${app.scene.links.filter((l) => ids.includes(l.from) && l.event === event).length || "No"} wires from these`)), ids, event); rows.push([row, label]); return row; });
+  if (many) sift();
+  return [outs.length > 0 && h("h4", "When…"), find, ...list, many && nothing];
 }
 const told = (id, type) => { const list = app.scene.links.filter((l) => l.to === id); return [list.length > 0 && h("h4", "Told by"), ...list.map((l) => linkRow(l, `${nameAt(l.from)}: ${type.in[l.action]}`))]; };
 

@@ -67,7 +67,9 @@ function draw() {
   for (const id of new Set([...blocksWithWires(), ...(isBlock(to) ? [to] : [])])) targets.push(entry(id));
   const outs = Object.entries(a.type.out);
   const top = [left.scrollTop, right.scrollTop], held = document.activeElement?.dataset?.port;
-  left.replaceChildren(h("h2", "When"), h("header", mc.iconOf(a.icon, 34), choose(from, sources, (v) => { state.from = v; }, "What happens")),
+  const sift = () => { const words = (state.sought || "").toLowerCase().split(/\s+/); for (const p of left.querySelectorAll(".port")) p.hidden = !words.every((w) => p.textContent.toLowerCase().includes(w)); wire(); };
+  left.replaceChildren(h("h2", "When"), h("header", mc.iconOf(a.icon, 34), choose(from, sources, (v) => { state.from = v; state.sought = ""; }, "What happens")),
+    outs.length > 8 && h("input.sift", { type: "search", value: state.sought || "", placeholder: `Find one of ${outs.length}`, "aria-label": "Find something that happens", spellcheck: false, oninput: (e) => { state.sought = e.target.value; sift(); } }),
     ...outs.map(([event, label]) => port("out", { event }, upper(label), "tells " + words(tells(from, event)))), !outs.length && h("p.note", `${a.name} sends no signals. Choose a trigger, a villager, a timer, or a block above.`));
   const groups = groupsOf();
   right.replaceChildren(h("h2", "Do"), h("header", to && to !== "functions" ? mc.iconOf(E.describe(to).icon, 34) : icon(to ? "scripts" : "components"), choose(to, targets, (v) => { state.to = v; }, "What is done")),
@@ -76,7 +78,7 @@ function draw() {
   for (const e of [left, right]) for (const n of [...e.childNodes]) if (n.nodeType === 3) n.remove();
   [left.scrollTop, right.scrollTop] = top;
   if (held) state.box.querySelector(`[data-port="${CSS.escape(held)}"]`)?.focus({ preventScroll: true });
-  mark(); wire();
+  mark(); sift();
 }
 
 function port(side, end, label, small) {
@@ -137,7 +139,7 @@ function wire() {
   for (const l of app.scene.links) {
     if (l.from !== from) continue;
     const a = portOf("out:" + l.event), b = portOf(`in:${l.to}:${l.action}`);
-    if (!a || !b) continue;
+    if (!a || !b || a.hidden) continue;
     const d = curve(within(dot(a)), within(dot(b))), g = svg("g", { class: (l.to ? "wire" : "wire call") + (dot(b)[1] > view.bottom - o.y || dot(b)[1] < view.top - o.y ? " away" : "") });
     g.append(svg("path", { d, class: "hit" }), svg("path", { d, class: "rim" }), svg("path", { d, class: "core" }));
     g.addEventListener("click", () => E.unlink(l));
