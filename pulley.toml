@@ -1,7 +1,7 @@
 [package]
 name = "modmancer"
 author = "polymorphia"
-version = "alpha-8"
+version = "alpha-9"
 description = "A world editor for making Minecraft mods with Flint: place, wire, script, and draw"
 main = "modmancer.fw"
 exclude = ["tests/*", "tools/*", ".gitignore"]
